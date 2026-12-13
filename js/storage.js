@@ -10,6 +10,113 @@ import { DOM } from './dom.js';
 
 let cloudSyncHook = null;
 let toastHook = null;
+let scopeMismatchHook = null;
+let activeScopeUid = null;
+let storageTransitionLocked = false;
+let crossTabSessionEnforced = false;
+
+const SCOPED_KEY_SUFFIX = {
+  CATEGORIES: 'categorias',
+  TRANSACTIONS: 'lancamentos',
+  TAGS: 'tags',
+  LAST_UPDATED: 'last_updated'
+};
+
+export function normalizeScopeUid(uid) {
+  const clean = (uid !== null && uid !== undefined) ? String(uid).trim() : '';
+  return clean.length > 0 ? clean : null;
+}
+
+export function getActiveScopeUid() {
+  return activeScopeUid;
+}
+
+export function getStorageScope() {
+  return activeScopeUid ? `uid:${activeScopeUid}` : 'local';
+}
+
+export function setStorageScope(uid) {
+  activeScopeUid = normalizeScopeUid(uid);
+  return getStorageScope();
+}
+
+export function setStorageTransitionLock(locked) {
+  storageTransitionLocked = Boolean(locked);
+}
+
+export function isStorageTransitionLocked() {
+  return storageTransitionLocked;
+}
+
+export function setCrossTabSessionEnforced(enabled) {
+  crossTabSessionEnforced = Boolean(enabled);
+}
+
+export function setScopeMismatchHook(fn) {
+  scopeMismatchHook = fn;
+}
+
+export function getScopedStorageKey(logicalKey, explicitUid = undefined) {
+  const targetUid = explicitUid === undefined ? activeScopeUid : normalizeScopeUid(explicitUid);
+  const suffix = SCOPED_KEY_SUFFIX[logicalKey];
+  if (!suffix) {
+    throw new Error(`Chave lógica de armazenamento inválida: ${logicalKey}`);
+  }
+  if (!targetUid) {
+    return STORAGE_KEYS[logicalKey];
+  }
+  return `financas_uid_${targetUid}_${suffix}`;
+}
+
+function canWriteToCurrentScope() {
+  if (storageTransitionLocked) {
+    return false;
+  }
+  if (crossTabSessionEnforced) {
+    let markerRaw = null;
+    let readSucceeded = false;
+    try {
+      markerRaw = localStorage.getItem(STORAGE_KEYS.ACTIVE_AUTH_UID);
+      readSucceeded = true;
+    } catch (e) {}
+
+    if (readSucceeded) {
+      const markerUid = normalizeScopeUid(markerRaw);
+      if (markerUid !== activeScopeUid) {
+        if (typeof scopeMismatchHook === 'function') {
+          try {
+            scopeMismatchHook(markerUid);
+          } catch (hookErr) {
+            console.warn('Falha ao ressincronizar escopo entre abas:', hookErr);
+          }
+        }
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function clearActiveScopeStorage() {
+  const keys = [
+    getScopedStorageKey('CATEGORIES'),
+    getScopedStorageKey('TRANSACTIONS'),
+    getScopedStorageKey('TAGS'),
+    getScopedStorageKey('LAST_UPDATED')
+  ];
+  keys.forEach((key) => {
+    try { localStorage.removeItem(key); } catch (e) {}
+    try { sessionStorage.removeItem(key); } catch (e) {}
+  });
+}
+
+export function persistActiveScopeSnapshot(stateObj) {
+  if (!stateObj || !canWriteToCurrentScope()) return false;
+  StorageEngine.set(getScopedStorageKey('CATEGORIES'), Array.isArray(stateObj.categories) ? stateObj.categories : []);
+  StorageEngine.set(getScopedStorageKey('TRANSACTIONS'), Array.isArray(stateObj.transactions) ? stateObj.transactions : []);
+  StorageEngine.set(getScopedStorageKey('TAGS'), Array.isArray(stateObj.tags) ? stateObj.tags : []);
+  return true;
+}
 
 export function setCloudSyncHook(fn) {
   cloudSyncHook = fn;
@@ -89,11 +196,12 @@ export const StorageEngine = {
 StorageEngine.init();
 
 export function loadLastUpdated() {
-  const data = StorageEngine.get(STORAGE_KEYS.LAST_UPDATED);
+  const key = getScopedStorageKey('LAST_UPDATED');
+  const data = StorageEngine.get(key);
   if (data && typeof data === 'number') return data;
   if (data && !isNaN(Number(data))) return Number(data);
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.LAST_UPDATED);
+    const raw = localStorage.getItem(key);
     if (raw && !isNaN(Number(raw))) return Number(raw);
   } catch (e) {}
   return 0;
@@ -126,17 +234,18 @@ export function updateLastUpdatedUI(customTs) {
 }
 
 export function touchLastUpdated(ts = Date.now()) {
+  if (!canWriteToCurrentScope()) return 0;
   const numTs = Number(ts) || Date.now();
   if (typeof window !== 'undefined' && window.Financas?.AppState) {
     window.Financas.AppState.lastUpdated = numTs;
   }
-  StorageEngine.set(STORAGE_KEYS.LAST_UPDATED, numTs);
+  StorageEngine.set(getScopedStorageKey('LAST_UPDATED'), numTs);
   updateLastUpdatedUI(numTs);
   return numTs;
 }
 
 export function loadCategories() {
-  const data = StorageEngine.get(STORAGE_KEYS.CATEGORIES);
+  const data = StorageEngine.get(getScopedStorageKey('CATEGORIES'));
   if (Array.isArray(data) && data.length > 0) {
     return data.map((c, idx) => normalizeCategory(c, idx)).filter(c => c.name.length > 0);
   }
@@ -144,7 +253,8 @@ export function loadCategories() {
 }
 
 export function saveCategories(categories, skipTouch = false) {
-  const saved = StorageEngine.set(STORAGE_KEYS.CATEGORIES, categories);
+  if (!canWriteToCurrentScope()) return false;
+  const saved = StorageEngine.set(getScopedStorageKey('CATEGORIES'), categories);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();
@@ -156,7 +266,7 @@ export function saveCategories(categories, skipTouch = false) {
 }
 
 export function loadTransactions() {
-  const data = StorageEngine.get(STORAGE_KEYS.TRANSACTIONS);
+  const data = StorageEngine.get(getScopedStorageKey('TRANSACTIONS'));
   if (Array.isArray(data) && data.length > 0) {
     return data.map((t, idx) => normalizeTransaction(t, idx)).filter(t => t.categoryName.length > 0);
   }
@@ -164,7 +274,8 @@ export function loadTransactions() {
 }
 
 export function saveTransactions(transactions, skipTouch = false) {
-  const saved = StorageEngine.set(STORAGE_KEYS.TRANSACTIONS, transactions);
+  if (!canWriteToCurrentScope()) return false;
+  const saved = StorageEngine.set(getScopedStorageKey('TRANSACTIONS'), transactions);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();
@@ -176,21 +287,17 @@ export function saveTransactions(transactions, skipTouch = false) {
 }
 
 export function loadTags() {
-  let data = StorageEngine.get(STORAGE_KEYS.TAGS);
-  if (!data) {
-    data = StorageEngine.get('financas_tags');
-  }
+  const data = StorageEngine.get(getScopedStorageKey('TAGS'));
   if (Array.isArray(data)) {
     return data.map(t => String(t).trim()).filter(Boolean);
   }
-  saveTags([], true);
   return [];
 }
 
 export function saveTags(tags, skipTouch = false) {
+  if (!canWriteToCurrentScope()) return false;
   const list = Array.isArray(tags) ? tags.map(t => String(t).trim()).filter(Boolean) : [];
-  const saved = StorageEngine.set(STORAGE_KEYS.TAGS, list);
-  StorageEngine.set('financas_tags', list);
+  const saved = StorageEngine.set(getScopedStorageKey('TAGS'), list);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();

@@ -4,13 +4,34 @@
  * =============================================================================
  */
 
-export const STORAGE_KEYS = {
+export const FIREBASE_SDK_VERSION = '13.5.0';
+
+export const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDZyl7Qz_oNlfC_NUXy-fVbobyXJPM0GPk',
+  authDomain: 'financaspro-bd213.firebaseapp.com',
+  databaseURL: 'https://financaspro-bd213-default-rtdb.firebaseio.com',
+  projectId: 'financaspro-bd213',
+  storageBucket: 'financaspro-bd213.firebasestorage.app',
+  messagingSenderId: '546766462929',
+  appId: '1:546766462929:web:eb3a9da49c616ad32a0af0'
+};
+
+export const LEGACY_STORAGE_KEYS = {
   CATEGORIES: 'financas_categorias',
   TRANSACTIONS: 'financas_lancamentos',
   TAGS: 'finance_tags',
+  TAGS_ALT: 'financas_tags',
   JSONBIN_KEY: 'financas_jsonbin_key',
   JSONBIN_BIN_ID: 'financas_jsonbin_bin_id',
   LAST_UPDATED: 'financas_last_updated'
+};
+
+export const STORAGE_KEYS = {
+  CATEGORIES: 'financas_local_categorias',
+  TRANSACTIONS: 'financas_local_lancamentos',
+  TAGS: 'financas_local_tags',
+  LAST_UPDATED: 'financas_local_last_updated',
+  ACTIVE_AUTH_UID: 'financas_active_auth_uid'
 };
 
 export const DEFAULT_TAGS = [];

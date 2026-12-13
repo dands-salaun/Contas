@@ -64,10 +64,17 @@ export const DOM = {
   get importBackupInput() { return get('importBackupInput'); },
   get btnClearAllData() { return get('btnClearAllData'); },
 
-  // Sincronização na Nuvem (JSONBin)
-  get jsonbinApiKey() { return get('jsonbinApiKey'); },
-  get jsonbinBinId() { return get('jsonbinBinId'); },
-  get btnSaveCloudCreds() { return get('btnSaveCloudCreds'); },
+  // Autenticação & Nuvem (Firebase)
+  get btnGoogleLogin() { return get('btnGoogleLogin'); },
+  get btnGoogleLogout() { return get('btnGoogleLogout'); },
+  get cloudAuthAccountBox() { return get('cloudAuthAccountBox'); },
+  get cloudAuthModeLabel() { return get('cloudAuthModeLabel'); },
+  get cloudAuthUserName() { return get('cloudAuthUserName'); },
+  get cloudAuthUserEmail() { return get('cloudAuthUserEmail'); },
+  get cloudAuthAvatar() { return get('cloudAuthAvatar'); },
+  get cloudAuthFeedback() { return get('cloudAuthFeedback'); },
+  get cloudStageNotice() { return get('cloudStageNotice'); },
+  get cloudBadgeText() { return get('cloudBadgeText'); },
   get btnSyncToCloud() { return get('btnSyncToCloud'); },
   get btnSyncFromCloud() { return get('btnSyncFromCloud'); },
   get cloudStatusBadge() { return get('cloudStatusBadge'); },

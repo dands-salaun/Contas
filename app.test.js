@@ -297,9 +297,22 @@
 
   const Financas = global.Financas || {};
   const {
-    STORAGE_KEYS = { CATEGORIES: 'financas_categorias', TRANSACTIONS: 'financas_lancamentos' },
+    STORAGE_KEYS = { CATEGORIES: 'financas_local_categorias', TRANSACTIONS: 'financas_local_lancamentos' },
+    LEGACY_STORAGE_KEYS = {
+      CATEGORIES: 'financas_categorias',
+      TRANSACTIONS: 'financas_lancamentos',
+      TAGS: 'finance_tags',
+      TAGS_ALT: 'financas_tags',
+      JSONBIN_KEY: 'financas_jsonbin_key',
+      JSONBIN_BIN_ID: 'financas_jsonbin_bin_id',
+      LAST_UPDATED: 'financas_last_updated'
+    },
     DEFAULT_TAGS,
     StorageEngine,
+    getActiveScopeUid,
+    getStorageScope,
+    setStorageScope,
+    getScopedStorageKey,
     loadCategories,
     saveCategories,
     loadTransactions,
@@ -315,7 +328,20 @@
     normalizeTransaction,
     clearAllLocalData,
     areStatesEqual,
-    checkAndSyncCloudOnStartup
+    checkAndSyncCloudOnStartup,
+    initFirebaseAuth,
+    signInWithGoogle,
+    signOutGoogle,
+    setFirebaseSdkLoader,
+    setProtocolForTests,
+    resetFirebaseAuthForTests,
+    handleCrossTabStorageEvent,
+    getAuthStateSnapshot,
+    applySessionScope,
+    syncToCloud,
+    syncFromCloud,
+    triggerCloudSync,
+    executeAutoCloudSync
   } = Financas;
 
   // ===========================================================================
@@ -1493,37 +1519,70 @@
   // ---------------------------------------------------------------------------
   // ÁREA 7: ZONA DE PERIGO & SEGURANÇA (EXCLUSÃO TOTAL DE DADOS E CREDENCIAIS)
   // ---------------------------------------------------------------------------
-  describe('7. Segurança e Zona de Perigo (Exclusão Completa de Dados e Credenciais)', () => {
-    it('7.1 Exclui categorias, lançamentos, tags, lastUpdated E credenciais da nuvem (API Key e Bin ID)', () => {
+  describe('7. Segurança e Zona de Perigo (Isolamento do Perfil Ativo e Preservação de Legado)', () => {
+    beforeEach(() => {
+      MockEnvironment.setup();
+      if (typeof resetFirebaseAuthForTests === 'function') resetFirebaseAuthForTests();
+    });
+
+    afterEach(() => {
+      if (typeof resetFirebaseAuthForTests === 'function') resetFirebaseAuthForTests();
+      MockEnvironment.teardown();
+    });
+
+    it('7.1 Exclui apenas os dados locais do perfil ativo, preservando dados legados e de outras contas', () => {
       const originalPrompt = global.prompt;
       global.prompt = () => 'APAGAR';
 
-      localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify([{ id: 'c1', name: 'Aluguel' }]));
-      localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify([{ id: 't1', value: 1000 }]));
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_KEY, 'secret-key-test');
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_BIN_ID, 'bin-id-test');
+      // Dados legados pré-existentes (devem permanecer intocados)
+      localStorage.setItem(LEGACY_STORAGE_KEYS.CATEGORIES, JSON.stringify([{ id: 'leg1', name: 'Legado' }]));
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY, 'legacy-key-preserved');
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID, 'legacy-bin-preserved');
+
+      // Dados de outra conta autenticada no mesmo navegador (devem permanecer intocados)
+      setStorageScope('uid_outro_perfil');
+      saveCategories([{ id: 'c_outro', name: 'Conta Outro', type: 'Receita' }], true);
+
+      // Perfil ativo (modo local sem login)
+      setStorageScope(null);
+      saveCategories([{ id: 'c_ativo', name: 'Aluguel Fictício', type: 'Conta Fixa' }], true);
+      saveTransactions([{ id: 't_ativo', categoryName: 'Aluguel Fictício', value: 1000, monthIndex: 0, year: 2026 }], true);
 
       try {
         if (typeof clearAllLocalData === 'function') {
           clearAllLocalData({ skipReload: true });
         }
-      } catch (e) {
-        // window.location.reload pode falhar em mock
+      } finally {
+        global.prompt = originalPrompt;
       }
 
-      expect(localStorage.getItem(STORAGE_KEYS.CATEGORIES)).toBe(null);
-      expect(localStorage.getItem(STORAGE_KEYS.TRANSACTIONS)).toBe(null);
-      expect(localStorage.getItem(STORAGE_KEYS.JSONBIN_KEY)).toBe(null);
-      expect(localStorage.getItem(STORAGE_KEYS.JSONBIN_BIN_ID)).toBe(null);
+      // Perfil ativo foi limpo em localStorage e sessionStorage
+      expect(localStorage.getItem(getScopedStorageKey('CATEGORIES', null))).toBe(null);
+      expect(localStorage.getItem(getScopedStorageKey('TRANSACTIONS', null))).toBe(null);
+      expect(sessionStorage.getItem(getScopedStorageKey('CATEGORIES', null))).toBe(null);
 
-      global.prompt = originalPrompt;
+      // Dados legados e de outra conta continuam intactos
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.CATEGORIES)).toBe(JSON.stringify([{ id: 'leg1', name: 'Legado' }]));
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY)).toBe('legacy-key-preserved');
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID)).toBe('legacy-bin-preserved');
+      expect(JSON.parse(localStorage.getItem(getScopedStorageKey('CATEGORIES', 'uid_outro_perfil')))).toHaveLength(1);
     });
   });
 
   // ---------------------------------------------------------------------------
-  // ÁREA 8: SINCRONIZAÇÃO AUTOMÁTICA NA INICIALIZAÇÃO (STARTUP SYNC)
+  // ÁREA 8: COMPARAÇÃO DE ESTADOS, STARTUP CHECK & IMPORTAÇÃO DE BACKUP
   // ---------------------------------------------------------------------------
-  describe('8. Verificação e Sincronização Inteligente na Inicialização (Startup Sync)', () => {
+  describe('8. Comparação de Estados e Proteção de Inicialização (Etapa 1)', () => {
+    beforeEach(() => {
+      MockEnvironment.setup();
+      if (typeof resetFirebaseAuthForTests === 'function') resetFirebaseAuthForTests();
+    });
+
+    afterEach(() => {
+      if (typeof resetFirebaseAuthForTests === 'function') resetFirebaseAuthForTests();
+      MockEnvironment.teardown();
+    });
+
     it('8.1 areStatesEqual: retorna true quando local e remoto possuem o mesmo conteúdo', () => {
       const local = {
         categories: [{ id: 'c1', name: 'Salário', type: 'Receita' }],
@@ -1552,73 +1611,16 @@
       expect(areStatesEqual(local, remote)).toBe(false);
     });
 
-    it('8.3 checkAndSyncCloudOnStartup: se não configurado, retorna status disconnected', async () => {
-      localStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-      localStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
+    it('8.3 checkAndSyncCloudOnStartup: sem usuário autenticado retorna status disconnected sem requisições externas', async () => {
       const res = await checkAndSyncCloudOnStartup({ force: true });
       expect(res.status).toBe('disconnected');
     });
 
-    it('8.4 checkAndSyncCloudOnStartup: atualiza sessão local quando a nuvem tiver dados mais novos', async () => {
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_KEY, 'key_123');
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_456');
-
-      if (typeof Financas.resetStartupSyncLock === 'function') {
-        Financas.resetStartupSyncLock();
-      }
-
-      const originalFetch = global.fetch;
-      const remoteData = {
-        lastUpdated: 2000000,
-        categorias: [{ id: 'cat_cloud', name: 'Investimentos', type: 'Receita' }],
-        lancamentos: [{ id: 'lanc_cloud', categoryId: 'cat_cloud', categoryName: 'Investimentos', value: 300, monthIndex: 2, year: 2026, description: 'Dividendos', installment: '-', isPaid: true }],
-        tags: ['Renda Passiva']
-      };
-
-      global.fetch = async () => ({
-        ok: true,
-        json: async () => ({ record: remoteData })
-      });
-
-      Financas.AppState.lastUpdated = 1000000;
-      Financas.AppState.categories = [];
-      Financas.AppState.transactions = [];
-
-      const result = await checkAndSyncCloudOnStartup({ silent: true, showNotification: false, force: true });
-      expect(result.status).toBe('updated_from_cloud');
-      expect(Financas.AppState.categories.length).toBe(1);
-      expect(Financas.AppState.categories[0].name).toBe('Investimentos');
-      expect(Financas.AppState.transactions.length).toBe(1);
-      expect(Financas.AppState.transactions[0].description).toBe('Dividendos');
-      expect(Financas.AppState.lastUpdated).toBe(2000000);
-
-      global.fetch = originalFetch;
-    });
-
-    it('8.5 importBackup atualiza lastUpdated para o timestamp atual, impedindo que checkAndSyncCloudOnStartup sobrescreva a restauração', async () => {
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_KEY, 'key_123');
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_456');
-
-      if (typeof Financas.resetStartupSyncLock === 'function') {
-        Financas.resetStartupSyncLock();
-      }
-
-      const cloudTimestamp = 1500000;
-      const remoteData = {
-        lastUpdated: cloudTimestamp,
-        categorias: [{ id: 'cat_cloud_old', name: 'Antiga', type: 'Conta Fixa' }],
-        lancamentos: [],
-        tags: []
-      };
-
-      const originalFetch = global.fetch;
-      global.fetch = async () => ({
-        ok: true,
-        json: async () => ({ record: remoteData })
-      });
-
+    it('8.4 importBackup atualiza lastUpdated para o timestamp atual e persiste estritamente no escopo ativo', async () => {
+      setStorageScope('uid_backup_teste');
+      const timestampAntigo = 1000000;
       const backupAntigo = {
-        lastUpdated: 1000000,
+        lastUpdated: timestampAntigo,
         categorias: [{ id: 'cat_backup', name: 'Backup Restaurado', type: 'Receita' }],
         lancamentos: [{ id: 'lanc_backup', categoryId: 'cat_backup', categoryName: 'Backup Restaurado', value: 999, monthIndex: 0, year: 2026, description: 'Item Restaurado' }],
         tags: ['Backup']
@@ -1634,18 +1636,13 @@
       };
 
       Financas.importBackup(mockEvent);
-
       await new Promise(resolve => setTimeout(resolve, 50));
 
-      expect(Financas.AppState.lastUpdated > cloudTimestamp).toBe(true);
-
-      const checkResult = await checkAndSyncCloudOnStartup({ silent: true, showNotification: false, force: true });
-      expect(checkResult.status).toBe('sync_to_cloud_triggered');
-
+      expect(Financas.AppState.lastUpdated > timestampAntigo).toBe(true);
       expect(Financas.AppState.categories[0].name).toBe('Backup Restaurado');
       expect(Financas.AppState.transactions[0].description).toBe('Item Restaurado');
-
-      global.fetch = originalFetch;
+      // Escopo local sem login não recebeu o backup importado na conta autenticada
+      expect(localStorage.getItem(getScopedStorageKey('CATEGORIES', null))).toBe(null);
     });
   });
 
@@ -2415,24 +2412,14 @@
     it('9.25 loadCloudCredentials define status inicial transparente e exportBackup agenda limpeza de Blob', () => {
       const doc = (typeof document !== 'undefined') ? document : (typeof global !== 'undefined' && global.document ? global.document : null);
 
-      // 1. Sem credenciais: status 'disconnected'
-      localStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-      localStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
-      Financas.loadCloudCredentials();
-      let text = doc && typeof doc.getElementById === 'function' ? doc.getElementById('cloudStatusText') : null;
-      if (text && text.textContent) {
-        expect(text.textContent.includes('Desconectada')).toBe(true);
+      if (typeof resetFirebaseAuthForTests === 'function') {
+        resetFirebaseAuthForTests();
       }
-
-      // 2. Com credenciais: status 'syncing' ("Conectando...") até validação de rede
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_KEY, 'key_abc');
-      localStorage.setItem(STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_xyz');
       Financas.loadCloudCredentials();
-      if (text && text.textContent) {
-        expect(text.textContent.includes('Conectando')).toBe(true);
-      }
+      const snap = typeof getAuthStateSnapshot === 'function' ? getAuthStateSnapshot() : { activeScopeUid: null };
+      expect(snap.activeScopeUid).toBe(null);
 
-      // 3. exportBackup executa e agenda limpeza sem erros síncronos
+      // exportBackup executa e agenda limpeza sem erros síncronos
       let exportThrew = false;
       if (typeof Blob !== 'undefined' && doc && doc.body) {
         try {
@@ -2596,6 +2583,285 @@
         debounced.flush();
         expect(executed).toBe(1);
         expect(debounced.pending()).toBe(false);
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // ÁREA 10: ETAPA 1 — FIREBASE AUTH, ISOLAMENTO POR UID & BLOQUEIO JSONBIN
+  // ---------------------------------------------------------------------------
+  describe('10. Etapa 1 — Firebase Auth, Isolamento Local por UID & Bloqueio JSONBin', () => {
+
+    function createMockFirebaseSdk(initialUser = null) {
+      let activeUser = initialUser;
+      let observer = null;
+      let nextPopupUser = null;
+      let nextPopupError = null;
+
+      const authInstance = {
+        get currentUser() { return activeUser; }
+      };
+
+      const appMod = {
+        getApps: () => [],
+        getApp: () => ({ name: '[DEFAULT]' }),
+        initializeApp: (cfg) => ({ name: '[DEFAULT]', options: cfg })
+      };
+
+      const authMod = {
+        browserLocalPersistence: { type: 'LOCAL' },
+        getAuth: () => authInstance,
+        setPersistence: async () => {},
+        GoogleAuthProvider: class {
+          setCustomParameters() {}
+        },
+        onAuthStateChanged: (_auth, cb) => {
+          observer = cb;
+          Promise.resolve().then(() => {
+            if (observer) observer(activeUser);
+          });
+          return () => { observer = null; };
+        },
+        signInWithPopup: async () => {
+          if (nextPopupError) {
+            const err = nextPopupError;
+            nextPopupError = null;
+            throw err;
+          }
+          activeUser = nextPopupUser;
+          if (observer) observer(activeUser);
+          return { user: activeUser };
+        },
+        signOut: async () => {
+          activeUser = null;
+          if (observer) observer(null);
+        }
+      };
+
+      return {
+        loader: async () => ({ appMod, authMod }),
+        setNextPopupUser(u) { nextPopupUser = u; },
+        setNextPopupError(e) { nextPopupError = e; },
+        triggerExternalAuthChange(u) {
+          activeUser = u;
+          if (observer) observer(u);
+        }
+      };
+    }
+
+    beforeEach(() => {
+      MockEnvironment.setup();
+      if (StorageEngine && typeof StorageEngine.init === 'function') {
+        StorageEngine.init();
+      }
+      resetFirebaseAuthForTests();
+      Financas.AppState.categories = [];
+      Financas.AppState.transactions = [];
+      Financas.AppState.tags = [];
+      Financas.AppState.lastUpdated = 0;
+    });
+
+    afterEach(() => {
+      resetFirebaseAuthForTests();
+      MockEnvironment.teardown();
+      if (StorageEngine && typeof StorageEngine.init === 'function') {
+        StorageEngine.init();
+      }
+    });
+
+    it('10.1 Funcionamento sem autenticação (modo local e protocolo file:///): persiste dados locais independentes', async () => {
+      setProtocolForTests('file:');
+      const initRes = await initFirebaseAuth();
+      expect(initRes.status).toBe('file_protocol');
+      expect(getStorageScope()).toBe('local');
+      expect(getActiveScopeUid()).toBe(null);
+
+      saveCategories([{ id: 'cat_loc_1', name: 'Conta Local Fictícia', type: 'Conta Fixa' }]);
+      saveTransactions([{ id: 'tx_loc_1', categoryId: 'cat_loc_1', categoryName: 'Conta Local Fictícia', value: 250, monthIndex: 1, year: 2026, description: 'Internet Local' }]);
+      saveTags(['Casa']);
+
+      expect(loadCategories()).toHaveLength(1);
+      expect(loadTransactions()).toHaveLength(1);
+      expect(loadTags()).toEqual(['Casa']);
+      expect(Boolean(localStorage.getItem('financas_local_categorias'))).toBe(true);
+      expect(Boolean(sessionStorage.getItem('financas_local_categorias'))).toBe(true);
+    });
+
+    it('10.2 Preservação dos dados legados: nunca são alterados, apagados ou associados automaticamente a contas Google', async () => {
+      const legacyCatsJson = JSON.stringify([{ id: 'leg_c1', name: 'Categoria Legada Intacta', type: 'Receita' }]);
+      const legacyTransJson = JSON.stringify([{ id: 'leg_t1', categoryName: 'Categoria Legada Intacta', value: 4200, monthIndex: 0, year: 2026 }]);
+      const legacyTagsJson = JSON.stringify(['LegadoTag']);
+
+      localStorage.setItem(LEGACY_STORAGE_KEYS.CATEGORIES, legacyCatsJson);
+      localStorage.setItem(LEGACY_STORAGE_KEYS.TRANSACTIONS, legacyTransJson);
+      localStorage.setItem(LEGACY_STORAGE_KEYS.TAGS, legacyTagsJson);
+      localStorage.setItem(LEGACY_STORAGE_KEYS.TAGS_ALT, legacyTagsJson);
+      localStorage.setItem(LEGACY_STORAGE_KEYS.LAST_UPDATED, '1700000000000');
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY, 'chave_legada_intacta');
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_legado_intacto');
+
+      setProtocolForTests('https:');
+      const mockSdk = createMockFirebaseSdk(null);
+      setFirebaseSdkLoader(mockSdk.loader);
+      await initFirebaseAuth();
+
+      // Modo sem login não puxa dados legados automaticamente
+      expect(Financas.AppState.categories).toEqual([]);
+      expect(Financas.AppState.tags).toEqual([]);
+
+      // Login em uma conta Google nova também não recebe dados legados
+      mockSdk.setNextPopupUser({ uid: 'uid_conta_nova', displayName: 'Usuária Fictícia', email: 'ficticia@example.com' });
+      await signInWithGoogle();
+
+      expect(getActiveScopeUid()).toBe('uid_conta_nova');
+      expect(Financas.AppState.categories).toEqual([]);
+      expect(Financas.AppState.transactions).toEqual([]);
+      expect(Financas.AppState.tags).toEqual([]);
+
+      // Grava dados fictícios na conta autenticada
+      Financas.AppState.categories = [{ id: 'c_nova', name: 'Salário Fictício', type: 'Receita' }];
+      saveCategories(Financas.AppState.categories);
+      saveTags(['TagNova']);
+
+      // Confirma que todas as chaves legadas permanecem 100% idênticas
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.CATEGORIES)).toBe(legacyCatsJson);
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.TRANSACTIONS)).toBe(legacyTransJson);
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.TAGS)).toBe(legacyTagsJson);
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.TAGS_ALT)).toBe(legacyTagsJson);
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.LAST_UPDATED)).toBe('1700000000000');
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY)).toBe('chave_legada_intacta');
+      expect(localStorage.getItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID)).toBe('bin_legado_intacto');
+    });
+
+    it('10.3 Isolamento por UID e Troca de Contas: contas distintas não compartilham nem expõem dados entre si', async () => {
+      setProtocolForTests('https:');
+      const mockSdk = createMockFirebaseSdk(null);
+      setFirebaseSdkLoader(mockSdk.loader);
+      await initFirebaseAuth();
+
+      // 1. Login na Conta A
+      mockSdk.setNextPopupUser({ uid: 'uid_ana_ficticio', displayName: 'Ana Teste', email: 'ana.ficticio@example.com' });
+      await signInWithGoogle();
+      expect(getActiveScopeUid()).toBe('uid_ana_ficticio');
+
+      Financas.AppState.categories = [{ id: 'c_ana', name: 'Cartão Ana', type: 'Cartão de Crédito' }];
+      Financas.AppState.transactions = [{ id: 't_ana', categoryId: 'c_ana', categoryName: 'Cartão Ana', value: 320, monthIndex: 2, year: 2026, description: 'Livro Técnico' }];
+      Financas.AppState.tags = ['Estudos'];
+      Financas.AppState.editingCategoryId = 'c_ana';
+      saveCategories(Financas.AppState.categories);
+      saveTransactions(Financas.AppState.transactions);
+      saveTags(Financas.AppState.tags);
+
+      // 2. Troca direta para Conta B (nova conta Google no mesmo navegador)
+      mockSdk.setNextPopupUser({ uid: 'uid_bruno_ficticio', displayName: 'Bruno Teste', email: 'bruno.ficticio@example.com' });
+      await signInWithGoogle();
+
+      expect(getActiveScopeUid()).toBe('uid_bruno_ficticio');
+      expect(Financas.AppState.editingCategoryId).toBe(null);
+      expect(Financas.AppState.categories).toEqual([]);
+      expect(Financas.AppState.transactions).toEqual([]);
+      expect(Financas.AppState.tags).toEqual([]);
+
+      // Bruno salva seus próprios dados fictícios
+      Financas.AppState.categories = [{ id: 'c_bruno', name: 'Aluguel Bruno', type: 'Conta Fixa' }];
+      saveCategories(Financas.AppState.categories);
+
+      // 3. Retorna para Conta A e recupera intactos os dados exclusivos de Ana
+      mockSdk.triggerExternalAuthChange({ uid: 'uid_ana_ficticio', displayName: 'Ana Teste', email: 'ana.ficticio@example.com' });
+      expect(getActiveScopeUid()).toBe('uid_ana_ficticio');
+      expect(Financas.AppState.categories).toHaveLength(1);
+      expect(Financas.AppState.categories[0].name).toBe('Cartão Ana');
+      expect(Financas.AppState.transactions).toHaveLength(1);
+      expect(Financas.AppState.tags).toEqual(['Estudos']);
+    });
+
+    it('10.4 Logout e sincronização entre abas: logout não transfere dados para modo sem login e bloqueia escrita cruzada', async () => {
+      setProtocolForTests('https:');
+      const mockSdk = createMockFirebaseSdk(null);
+      setFirebaseSdkLoader(mockSdk.loader);
+      await initFirebaseAuth();
+
+      // Dados criados previamente no modo sem login
+      Financas.AppState.categories = [{ id: 'c_guest', name: 'Modo Local Sem Login', type: 'Variável Prevista' }];
+      saveCategories(Financas.AppState.categories);
+
+      // Login na conta Google
+      mockSdk.setNextPopupUser({ uid: 'uid_sessao_1', displayName: 'Conta Sessão', email: 'sessao@example.com' });
+      await signInWithGoogle();
+      expect(Financas.AppState.categories).toEqual([]);
+
+      Financas.AppState.categories = [{ id: 'c_privada', name: 'Receita Privada Conta', type: 'Receita' }];
+      saveCategories(Financas.AppState.categories);
+
+      // Logout explícito
+      await signOutGoogle();
+      expect(getActiveScopeUid()).toBe(null);
+      expect(getStorageScope()).toBe('local');
+      // Volta exclusivamente aos dados do modo sem login, sem receber 'Receita Privada Conta'
+      expect(Financas.AppState.categories).toHaveLength(1);
+      expect(Financas.AppState.categories[0].name).toBe('Modo Local Sem Login');
+
+      // Simula login novamente e troca de sessão disparada por OUTRA aba via localStorage
+      mockSdk.setNextPopupUser({ uid: 'uid_sessao_1', displayName: 'Conta Sessão', email: 'sessao@example.com' });
+      await signInWithGoogle();
+      expect(Financas.AppState.categories[0].name).toBe('Receita Privada Conta');
+
+      // Outra aba mudou o marcador de sessão para logout ('') antes desta aba tentar salvar
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_AUTH_UID, '');
+      const writeBlocked = saveCategories([{ id: 'c_vazamento', name: 'Não Pode Gravar', type: 'Receita' }]);
+      expect(writeBlocked).toBe(false);
+      // A aba ressincronizou automaticamente para o escopo local sem corromper nem a conta nem o modo local
+      expect(getActiveScopeUid()).toBe(null);
+      expect(loadCategories('local')[0].name).toBe('Modo Local Sem Login');
+      expect(JSON.parse(localStorage.getItem(getScopedStorageKey('CATEGORIES', 'uid_sessao_1')))[0].name).toBe('Receita Privada Conta');
+    });
+
+    it('10.5 Falha de carregamento do SDK Firebase (offline/CDN inacessível): mantém modo local 100% funcional', async () => {
+      setProtocolForTests('https:');
+      setFirebaseSdkLoader(async () => {
+        throw new Error('Failed to fetch dynamically imported module');
+      });
+
+      const res = await initFirebaseAuth();
+      expect(res.status).toBe('unavailable');
+      expect(getActiveScopeUid()).toBe(null);
+
+      const snap = getAuthStateSnapshot();
+      expect(snap.status).toBe('unavailable');
+      expect(snap.feedbackMessage.includes('modo local')).toBe(true);
+
+      // Funcionalidades financeiras locais continuam operando normalmente
+      saveCategories([{ id: 'c_off', name: 'Supermercado Offline', type: 'Variável Prevista' }]);
+      expect(loadCategories()).toHaveLength(1);
+      expect(loadCategories()[0].name).toBe('Supermercado Offline');
+    });
+
+    it('10.6 Ausência total de sincronizações pelo JSONBin (ou rede remota na Etapa 1)', async () => {
+      // Mesmo com credenciais legadas presentes no localStorage, zero requisições fetch podem ocorrer
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY, 'master_key_legada_nao_usar');
+      localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_id_legado_nao_usar');
+
+      const originalFetch = global.fetch;
+      let fetchCalls = 0;
+      global.fetch = async () => {
+        fetchCalls += 1;
+        throw new Error('Nenhuma chamada fetch remota deveria ocorrer na Etapa 1!');
+      };
+
+      try {
+        saveCategories([{ id: 'c_no_sync', name: 'Teste Sem JSONBin', type: 'Conta Fixa' }]);
+        saveTransactions([{ id: 't_no_sync', categoryId: 'c_no_sync', categoryName: 'Teste Sem JSONBin', value: 100, monthIndex: 0, year: 2026 }]);
+        triggerCloudSync();
+        await executeAutoCloudSync();
+        await checkAndSyncCloudOnStartup({ force: true });
+        const toRes = await syncToCloud();
+        const fromRes = await syncFromCloud();
+
+        expect(toRes.status).toBe('stage1_sync_unavailable');
+        expect(fromRes.status).toBe('stage1_sync_unavailable');
+        expect(fetchCalls).toBe(0);
+      } finally {
+        global.fetch = originalFetch;
       }
     });
   });

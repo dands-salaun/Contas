@@ -8,7 +8,7 @@ import { DOM } from './dom.js';
 import { AppState } from './state.js';
 import { CATEGORY_TYPES, STORAGE_KEYS } from './constants.js';
 import { normalizeCategoryType, normalizeCategory, normalizeTransaction } from './normalization.js';
-import { saveCategories, saveTransactions, saveTags, touchLastUpdated } from './storage.js';
+import { saveCategories, saveTransactions, saveTags, touchLastUpdated, clearActiveScopeStorage, updateLastUpdatedUI } from './storage.js';
 import { showToast, escapeHTML, setCloudStatus } from './utils.js';
 import { triggerCloudSync } from './cloud.js';
 import { rebuildSidebar } from './sidebar.js';
@@ -450,44 +450,31 @@ export function importBackup(e) {
 export function clearAllLocalData(options = {}) {
   const skipReload = options && options.skipReload === true;
   const userInput = window.prompt(
-    "Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais, digite a palavra APAGAR:"
+    "Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais do perfil ativo, digite a palavra APAGAR:"
   );
 
   if (userInput && userInput.trim().toUpperCase() === "APAGAR") {
     isResettingData = true;
 
-    localStorage.removeItem(STORAGE_KEYS.CATEGORIES);
-    localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    localStorage.removeItem(STORAGE_KEYS.TAGS);
-    localStorage.removeItem('financas_tags');
-    localStorage.removeItem(STORAGE_KEYS.LAST_UPDATED);
-    localStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-    localStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
-
-    sessionStorage.removeItem(STORAGE_KEYS.CATEGORIES);
-    sessionStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    sessionStorage.removeItem(STORAGE_KEYS.TAGS);
-    sessionStorage.removeItem('financas_tags');
-    sessionStorage.removeItem(STORAGE_KEYS.LAST_UPDATED);
-    sessionStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-    sessionStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
+    clearActiveScopeStorage();
 
     AppState.categories = [];
     AppState.transactions = [];
     AppState.tags = [];
     AppState.lastUpdated = 0;
 
-    if (DOM.jsonbinApiKey) DOM.jsonbinApiKey.value = '';
-    if (DOM.jsonbinBinId) DOM.jsonbinBinId.value = '';
-    if (typeof setCloudStatus === 'function') {
-      setCloudStatus('disconnected', '☁️ Nuvem Desconectada');
-    }
+    updateLastUpdatedUI(0);
+    rebuildSidebar();
+    renderCategoryTable();
+    renderDashboard();
 
-    showToast('Dados e credenciais apagados com sucesso. O sistema será reiniciado.', 'success');
+    showToast('Dados locais do perfil ativo apagados com sucesso. O sistema será reiniciado.', 'success');
 
     const isTestEnv = (typeof window !== 'undefined') && (Boolean(window.__TEST_RUNNER__) || Boolean(window.__FINANCAS_TEST_ENV__));
     if (!skipReload && !isTestEnv && typeof window !== 'undefined' && window.location) {
       setTimeout(() => window.location.reload(), 1200);
+    } else {
+      isResettingData = false;
     }
   } else {
     showToast('Ação cancelada. Seus dados estão seguros.', 'info');

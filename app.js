@@ -12,13 +12,34 @@
  * =============================================================================
  */
 
-const STORAGE_KEYS = {
+const FIREBASE_SDK_VERSION = '13.5.0';
+
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDZyl7Qz_oNlfC_NUXy-fVbobyXJPM0GPk',
+  authDomain: 'financaspro-bd213.firebaseapp.com',
+  databaseURL: 'https://financaspro-bd213-default-rtdb.firebaseio.com',
+  projectId: 'financaspro-bd213',
+  storageBucket: 'financaspro-bd213.firebasestorage.app',
+  messagingSenderId: '546766462929',
+  appId: '1:546766462929:web:eb3a9da49c616ad32a0af0'
+};
+
+const LEGACY_STORAGE_KEYS = {
   CATEGORIES: 'financas_categorias',
   TRANSACTIONS: 'financas_lancamentos',
   TAGS: 'finance_tags',
+  TAGS_ALT: 'financas_tags',
   JSONBIN_KEY: 'financas_jsonbin_key',
   JSONBIN_BIN_ID: 'financas_jsonbin_bin_id',
   LAST_UPDATED: 'financas_last_updated'
+};
+
+const STORAGE_KEYS = {
+  CATEGORIES: 'financas_local_categorias',
+  TRANSACTIONS: 'financas_local_lancamentos',
+  TAGS: 'financas_local_tags',
+  LAST_UPDATED: 'financas_local_last_updated',
+  ACTIVE_AUTH_UID: 'financas_active_auth_uid'
 };
 
 const DEFAULT_TAGS = [];
@@ -108,10 +129,17 @@ const DOM = {
   get importBackupInput() { return get('importBackupInput'); },
   get btnClearAllData() { return get('btnClearAllData'); },
 
-  // Sincronização na Nuvem (JSONBin)
-  get jsonbinApiKey() { return get('jsonbinApiKey'); },
-  get jsonbinBinId() { return get('jsonbinBinId'); },
-  get btnSaveCloudCreds() { return get('btnSaveCloudCreds'); },
+  // Autenticação & Nuvem (Firebase)
+  get btnGoogleLogin() { return get('btnGoogleLogin'); },
+  get btnGoogleLogout() { return get('btnGoogleLogout'); },
+  get cloudAuthAccountBox() { return get('cloudAuthAccountBox'); },
+  get cloudAuthModeLabel() { return get('cloudAuthModeLabel'); },
+  get cloudAuthUserName() { return get('cloudAuthUserName'); },
+  get cloudAuthUserEmail() { return get('cloudAuthUserEmail'); },
+  get cloudAuthAvatar() { return get('cloudAuthAvatar'); },
+  get cloudAuthFeedback() { return get('cloudAuthFeedback'); },
+  get cloudStageNotice() { return get('cloudStageNotice'); },
+  get cloudBadgeText() { return get('cloudBadgeText'); },
   get btnSyncToCloud() { return get('btnSyncToCloud'); },
   get btnSyncFromCloud() { return get('btnSyncFromCloud'); },
   get cloudStatusBadge() { return get('cloudStatusBadge'); },
@@ -257,6 +285,113 @@ function normalizeTransaction(item, idx = 0) {
 
 let cloudSyncHook = null;
 let toastHook = null;
+let scopeMismatchHook = null;
+let activeScopeUid = null;
+let storageTransitionLocked = false;
+let crossTabSessionEnforced = false;
+
+const SCOPED_KEY_SUFFIX = {
+  CATEGORIES: 'categorias',
+  TRANSACTIONS: 'lancamentos',
+  TAGS: 'tags',
+  LAST_UPDATED: 'last_updated'
+};
+
+function normalizeScopeUid(uid) {
+  const clean = (uid !== null && uid !== undefined) ? String(uid).trim() : '';
+  return clean.length > 0 ? clean : null;
+}
+
+function getActiveScopeUid() {
+  return activeScopeUid;
+}
+
+function getStorageScope() {
+  return activeScopeUid ? `uid:${activeScopeUid}` : 'local';
+}
+
+function setStorageScope(uid) {
+  activeScopeUid = normalizeScopeUid(uid);
+  return getStorageScope();
+}
+
+function setStorageTransitionLock(locked) {
+  storageTransitionLocked = Boolean(locked);
+}
+
+function isStorageTransitionLocked() {
+  return storageTransitionLocked;
+}
+
+function setCrossTabSessionEnforced(enabled) {
+  crossTabSessionEnforced = Boolean(enabled);
+}
+
+function setScopeMismatchHook(fn) {
+  scopeMismatchHook = fn;
+}
+
+function getScopedStorageKey(logicalKey, explicitUid = undefined) {
+  const targetUid = explicitUid === undefined ? activeScopeUid : normalizeScopeUid(explicitUid);
+  const suffix = SCOPED_KEY_SUFFIX[logicalKey];
+  if (!suffix) {
+    throw new Error(`Chave lógica de armazenamento inválida: ${logicalKey}`);
+  }
+  if (!targetUid) {
+    return STORAGE_KEYS[logicalKey];
+  }
+  return `financas_uid_${targetUid}_${suffix}`;
+}
+
+function canWriteToCurrentScope() {
+  if (storageTransitionLocked) {
+    return false;
+  }
+  if (crossTabSessionEnforced) {
+    let markerRaw = null;
+    let readSucceeded = false;
+    try {
+      markerRaw = localStorage.getItem(STORAGE_KEYS.ACTIVE_AUTH_UID);
+      readSucceeded = true;
+    } catch (e) {}
+
+    if (readSucceeded) {
+      const markerUid = normalizeScopeUid(markerRaw);
+      if (markerUid !== activeScopeUid) {
+        if (typeof scopeMismatchHook === 'function') {
+          try {
+            scopeMismatchHook(markerUid);
+          } catch (hookErr) {
+            console.warn('Falha ao ressincronizar escopo entre abas:', hookErr);
+          }
+        }
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function clearActiveScopeStorage() {
+  const keys = [
+    getScopedStorageKey('CATEGORIES'),
+    getScopedStorageKey('TRANSACTIONS'),
+    getScopedStorageKey('TAGS'),
+    getScopedStorageKey('LAST_UPDATED')
+  ];
+  keys.forEach((key) => {
+    try { localStorage.removeItem(key); } catch (e) {}
+    try { sessionStorage.removeItem(key); } catch (e) {}
+  });
+}
+
+function persistActiveScopeSnapshot(stateObj) {
+  if (!stateObj || !canWriteToCurrentScope()) return false;
+  StorageEngine.set(getScopedStorageKey('CATEGORIES'), Array.isArray(stateObj.categories) ? stateObj.categories : []);
+  StorageEngine.set(getScopedStorageKey('TRANSACTIONS'), Array.isArray(stateObj.transactions) ? stateObj.transactions : []);
+  StorageEngine.set(getScopedStorageKey('TAGS'), Array.isArray(stateObj.tags) ? stateObj.tags : []);
+  return true;
+}
 
 function setCloudSyncHook(fn) {
   cloudSyncHook = fn;
@@ -336,11 +471,12 @@ const StorageEngine = {
 StorageEngine.init();
 
 function loadLastUpdated() {
-  const data = StorageEngine.get(STORAGE_KEYS.LAST_UPDATED);
+  const key = getScopedStorageKey('LAST_UPDATED');
+  const data = StorageEngine.get(key);
   if (data && typeof data === 'number') return data;
   if (data && !isNaN(Number(data))) return Number(data);
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.LAST_UPDATED);
+    const raw = localStorage.getItem(key);
     if (raw && !isNaN(Number(raw))) return Number(raw);
   } catch (e) {}
   return 0;
@@ -373,17 +509,18 @@ function updateLastUpdatedUI(customTs) {
 }
 
 function touchLastUpdated(ts = Date.now()) {
+  if (!canWriteToCurrentScope()) return 0;
   const numTs = Number(ts) || Date.now();
   if (typeof window !== 'undefined' && window.Financas?.AppState) {
     window.Financas.AppState.lastUpdated = numTs;
   }
-  StorageEngine.set(STORAGE_KEYS.LAST_UPDATED, numTs);
+  StorageEngine.set(getScopedStorageKey('LAST_UPDATED'), numTs);
   updateLastUpdatedUI(numTs);
   return numTs;
 }
 
 function loadCategories() {
-  const data = StorageEngine.get(STORAGE_KEYS.CATEGORIES);
+  const data = StorageEngine.get(getScopedStorageKey('CATEGORIES'));
   if (Array.isArray(data) && data.length > 0) {
     return data.map((c, idx) => normalizeCategory(c, idx)).filter(c => c.name.length > 0);
   }
@@ -391,7 +528,8 @@ function loadCategories() {
 }
 
 function saveCategories(categories, skipTouch = false) {
-  const saved = StorageEngine.set(STORAGE_KEYS.CATEGORIES, categories);
+  if (!canWriteToCurrentScope()) return false;
+  const saved = StorageEngine.set(getScopedStorageKey('CATEGORIES'), categories);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();
@@ -403,7 +541,7 @@ function saveCategories(categories, skipTouch = false) {
 }
 
 function loadTransactions() {
-  const data = StorageEngine.get(STORAGE_KEYS.TRANSACTIONS);
+  const data = StorageEngine.get(getScopedStorageKey('TRANSACTIONS'));
   if (Array.isArray(data) && data.length > 0) {
     return data.map((t, idx) => normalizeTransaction(t, idx)).filter(t => t.categoryName.length > 0);
   }
@@ -411,7 +549,8 @@ function loadTransactions() {
 }
 
 function saveTransactions(transactions, skipTouch = false) {
-  const saved = StorageEngine.set(STORAGE_KEYS.TRANSACTIONS, transactions);
+  if (!canWriteToCurrentScope()) return false;
+  const saved = StorageEngine.set(getScopedStorageKey('TRANSACTIONS'), transactions);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();
@@ -423,21 +562,17 @@ function saveTransactions(transactions, skipTouch = false) {
 }
 
 function loadTags() {
-  let data = StorageEngine.get(STORAGE_KEYS.TAGS);
-  if (!data) {
-    data = StorageEngine.get('financas_tags');
-  }
+  const data = StorageEngine.get(getScopedStorageKey('TAGS'));
   if (Array.isArray(data)) {
     return data.map(t => String(t).trim()).filter(Boolean);
   }
-  saveTags([], true);
   return [];
 }
 
 function saveTags(tags, skipTouch = false) {
+  if (!canWriteToCurrentScope()) return false;
   const list = Array.isArray(tags) ? tags.map(t => String(t).trim()).filter(Boolean) : [];
-  const saved = StorageEngine.set(STORAGE_KEYS.TAGS, list);
-  StorageEngine.set('financas_tags', list);
+  const saved = StorageEngine.set(getScopedStorageKey('TAGS'), list);
   if (!skipTouch) {
     touchLastUpdated();
     notifyCloudSync();
@@ -636,6 +771,15 @@ function debounce(fn, delay = 3000) {
 
   debounced.pending = function() {
     return Boolean(timer);
+  };
+
+  debounced.cancel = function() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    lastArgs = null;
+    lastThis = null;
   };
 
   return debounced;
@@ -1465,8 +1609,11 @@ function calculateTotalsByMonthAndYear(transactions = [], categories = [], month
 // --- MÓDULO: js/cloud.js ---
 /**
  * =============================================================================
- * SISTEMA FINANCEIRO - SINCRONIZAÇÃO NA NUVEM (JSONBIN.IO REST API)
- * Inclui auto-save debounced e travas de segurança contra sobrescrita
+ * SISTEMA FINANCEIRO - AUTENTICAÇÃO FIREBASE & ISOLAMENTO DE SESSÃO (ETAPA 1)
+ * - Firebase Authentication (Google) via SDK oficial CDN v13.5.0
+ * - Isolamento rigoroso por UID vs Modo Local (sem login)
+ * - Sincronização remota (Realtime Database) ainda não ativada nesta etapa
+ * - Integração legada com JSONBin desativada para evitar interferências
  * =============================================================================
  */
 
@@ -1476,352 +1623,136 @@ function calculateTotalsByMonthAndYear(transactions = [], categories = [], month
 
 
 
+const FIREBASE_APP_CDN_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-app.js`;
+const FIREBASE_AUTH_CDN_URL = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-auth.js`;
 
-function getStoredString(key) {
+const STAGE1_SYNC_NOTICE = 'Etapa 1: A sincronização com o Firebase Realtime Database ainda não está disponível. Seus dados estão salvos com segurança neste navegador.';
+
+async function defaultFirebaseSdkLoader() {
+  const [appMod, authMod] = await Promise.all([
+    import(FIREBASE_APP_CDN_URL),
+    import(FIREBASE_AUTH_CDN_URL)
+  ]);
+  return { appMod, authMod };
+}
+
+let firebaseSdkLoader = defaultFirebaseSdkLoader;
+let protocolOverrideForTests = null;
+let firebaseSdkModules = null;
+let firebaseAppInstance = null;
+let firebaseAuthInstance = null;
+let authUnsubscribe = null;
+let initAuthPromise = null;
+
+let currentAuthUser = null;
+let authStateStatus = 'idle'; // 'idle' | 'loading' | 'authenticated' | 'unauthenticated' | 'unavailable' | 'file_protocol'
+let authFeedbackMessage = '';
+let authFeedbackType = 'info'; // 'info' | 'warning' | 'error'
+let authSessionEpoch = 0;
+let wasRestoringPersistedSession = false;
+let crossTabListenerAttached = false;
+
+function setFirebaseSdkLoader(customLoader) {
+  firebaseSdkLoader = typeof customLoader === 'function' ? customLoader : defaultFirebaseSdkLoader;
+}
+
+function setProtocolForTests(proto) {
+  protocolOverrideForTests = (proto === null || proto === undefined) ? null : String(proto);
+}
+
+function isFileProtocolEnvironment() {
+  if (protocolOverrideForTests !== null) {
+    return protocolOverrideForTests === 'file:';
+  }
+  if (typeof window === 'undefined' || !window.location) return false;
+  return window.location.protocol === 'file:';
+}
+
+function getCurrentAuthUser() {
+  return currentAuthUser ? { ...currentAuthUser } : null;
+}
+
+function getAuthStateSnapshot() {
+  return {
+    status: authStateStatus,
+    user: getCurrentAuthUser(),
+    activeScopeUid: getActiveScopeUid(),
+    epoch: authSessionEpoch,
+    feedbackMessage: authFeedbackMessage,
+    feedbackType: authFeedbackType,
+    syncEnabled: false
+  };
+}
+
+function setActiveAuthMarker(uid) {
+  const clean = normalizeScopeUid(uid) || '';
   try {
-    const val = localStorage.getItem(key);
-    if (val !== null) return val;
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_AUTH_UID, clean);
   } catch (e) {}
+}
+
+function getActiveAuthMarker() {
   try {
-    const val = sessionStorage.getItem(key);
-    if (val !== null) return val;
-  } catch (e) {}
-  return '';
-}
-
-function setStoredString(key, val) {
-  const str = String(val || '');
-  try {
-    localStorage.setItem(key, str);
-  } catch (e) {}
-  try {
-    sessionStorage.setItem(key, str);
-  } catch (e) {}
-}
-
-function getFetchSignal(timeoutMs = 15000) {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(timeoutMs);
-  }
-  return undefined;
-}
-
-function loadCloudCredentials() {
-  const apiKey = (getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '').trim();
-  const binId = (getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '').trim();
-
-  if (DOM.jsonbinApiKey && !DOM.jsonbinApiKey.value) {
-    DOM.jsonbinApiKey.value = apiKey;
-  }
-  if (DOM.jsonbinBinId && !DOM.jsonbinBinId.value) {
-    DOM.jsonbinBinId.value = binId;
-  }
-
-  if (apiKey && binId) {
-    setCloudStatus('syncing', '☁️ Conectando...');
-  } else if (apiKey && !binId) {
-    setCloudStatus('pending', '🔑 Chave Salva (Envie para a Nuvem)');
-  } else {
-    setCloudStatus('disconnected', '☁️ Nuvem Desconectada');
-  }
-
-  updateLastUpdatedUI();
-}
-
-function saveCloudCredentials() {
-  const apiKey = (DOM.jsonbinApiKey ? DOM.jsonbinApiKey.value : '').trim();
-  const binId = (DOM.jsonbinBinId ? DOM.jsonbinBinId.value : '').trim();
-
-  setStoredString(STORAGE_KEYS.JSONBIN_KEY, apiKey);
-  setStoredString(STORAGE_KEYS.JSONBIN_BIN_ID, binId);
-
-  if (apiKey && binId) {
-    setCloudStatus('syncing', '☁️ Conectando...');
-    const isLocalEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0;
-    if (isLocalEmpty) {
-      const wantDownload = window.confirm(
-        'Credenciais salvas com sucesso! Notamos que o seu aplicativo ainda está vazio localmente. Deseja baixar e restaurar seus dados da nuvem agora?'
-      );
-      if (wantDownload) {
-        syncFromCloud();
-        return;
-      }
-    } else {
-      showToast('Credenciais da nuvem guardadas com sucesso!', 'success');
-    }
-    checkAndSyncCloudOnStartup({ showNotification: true, force: true });
-  } else if (apiKey && !binId) {
-    setCloudStatus('pending', '🔑 Chave Salva (Envie para a Nuvem)');
-    showToast('Chave da API salva com sucesso! Como você ainda não tem um Bin ID, clique em "Enviar para a Nuvem" para criar seu cofre virtual.', 'info');
-  } else {
-    setCloudStatus('disconnected', '☁️ Nuvem Desconectada');
-    showToast('Credenciais da nuvem guardadas com sucesso!', 'success');
-  }
-
-  updateLastUpdatedUI();
-}
-
-async function syncToCloud() {
-  let apiKey = (DOM.jsonbinApiKey ? DOM.jsonbinApiKey.value : '').trim();
-  let binId = (DOM.jsonbinBinId ? DOM.jsonbinBinId.value : '').trim();
-
-  if (!apiKey) {
-    apiKey = getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '';
-    if (DOM.jsonbinApiKey && apiKey) DOM.jsonbinApiKey.value = apiKey;
-  }
-  if (!binId) {
-    binId = getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '';
-    if (DOM.jsonbinBinId && binId) DOM.jsonbinBinId.value = binId;
-  }
-
-  if (!apiKey) {
-    showToast('Erro: É necessário introduzir a sua API Key (X-Master-Key) para enviar para a nuvem.', 'error');
-    DOM.jsonbinApiKey?.focus();
-    return;
-  }
-
-  if (DOM.btnSyncToCloud) {
-    DOM.btnSyncToCloud.disabled = true;
-    DOM.btnSyncToCloud.style.opacity = '0.7';
-  }
-  setCloudStatus('syncing', '🔄 A sincronizar...');
-
-  // Trava de segurança anti-sobrescrita acidental se a lista local estiver vazia
-  if (AppState.categories.length === 0 && AppState.transactions.length === 0) {
-    const confirmWipe = window.confirm(
-      'Atenção: A sua lista local de categorias e lançamentos está vazia. Enviar agora vai apagar tudo o que está guardado na nuvem. Deseja realmente sobrescrever a nuvem com dados vazios?'
-    );
-    if (!confirmWipe) {
-      setCloudStatus('synced', '☁️ Nuvem Atualizada');
-      if (DOM.btnSyncToCloud) {
-        DOM.btnSyncToCloud.disabled = false;
-        DOM.btnSyncToCloud.style.opacity = '';
-      }
-      return;
-    }
-  }
-
-  try {
-    if (binId) {
-      try {
-        const checkRes = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
-          method: 'GET',
-          headers: {
-            'X-Master-Key': apiKey
-          },
-          signal: getFetchSignal()
-        });
-
-        if (checkRes.ok) {
-          const checkData = await checkRes.json();
-          const cloudRecord = checkData?.record || checkData;
-          const cloudLastUpdated = Number(cloudRecord?.lastUpdated) || 0;
-          const localLastUpdated = Number(AppState.lastUpdated) || 0;
-
-          const cloudCats = cloudRecord?.categorias || cloudRecord?.categories || [];
-          const cloudTrans = cloudRecord?.lancamentos || cloudRecord?.transactions || [];
-          const cloudHasData = (Array.isArray(cloudCats) && cloudCats.length > 0) || (Array.isArray(cloudTrans) && cloudTrans.length > 0);
-          const isLocalEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0;
-
-          if (isLocalEmpty && cloudHasData) {
-            alert('Ação bloqueada por segurança: Seus dados locais estão vazios, mas a sua nuvem possui categorias e lançamentos salvos. Para evitar perda de dados, o upload foi cancelado. Se deseja carregar seus dados na tela, use o botão "Restaurar da Nuvem".');
-            setCloudStatus('synced', '☁️ Nuvem Atualizada');
-            return;
-          }
-
-          if (cloudLastUpdated > localLastUpdated) {
-            const forceUpload = window.confirm(
-              'Atenção: Os dados na nuvem são mais recentes que os seus dados locais. Se continuar, você vai sobrescrever dados mais novos. Deseja forçar o upload?'
-            );
-            if (!forceUpload) {
-              setCloudStatus('synced', '☁️ Nuvem Atualizada');
-              return;
-            }
-          }
-        }
-      } catch (checkErr) {
-        console.warn('Não foi possível verificar a versão da nuvem previamente:', checkErr);
-      }
-    }
-
-    const uploadTs = Date.now();
-    const payload = {
-      lastUpdated: uploadTs,
-      categorias: AppState.categories,
-      lancamentos: AppState.transactions,
-      tags: AppState.tags || []
-    };
-
-    if (!binId) {
-      const response = await fetch('https://api.jsonbin.io/v3/b', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Master-Key': apiKey,
-          'X-Bin-Name': 'FinancasPro_Backup'
-        },
-        body: JSON.stringify(payload),
-        signal: getFetchSignal()
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `Erro ${response.status} ao criar Bin no JSONBin.io`);
-      }
-
-      const data = await response.json();
-      const newBinId = data?.metadata?.id;
-
-      if (!newBinId) {
-        throw new Error('A resposta do JSONBin.io não contém o ID do Bin criado.');
-      }
-
-      if (DOM.jsonbinBinId) DOM.jsonbinBinId.value = newBinId;
-      setStoredString(STORAGE_KEYS.JSONBIN_KEY, apiKey);
-      setStoredString(STORAGE_KEYS.JSONBIN_BIN_ID, newBinId);
-
-      touchLastUpdated(uploadTs);
-      setCloudStatus('synced', '☁️ Nuvem Atualizada');
-      showToast(`Backup enviado para a nuvem! Novo Bin ID: ${newBinId}`, 'success');
-    } else {
-      const response = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Master-Key': apiKey
-        },
-        body: JSON.stringify(payload),
-        signal: getFetchSignal()
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `Erro ${response.status} ao atualizar Bin no JSONBin.io`);
-      }
-
-      setStoredString(STORAGE_KEYS.JSONBIN_KEY, apiKey);
-      setStoredString(STORAGE_KEYS.JSONBIN_BIN_ID, binId);
-
-      touchLastUpdated(uploadTs);
-      setCloudStatus('synced', '☁️ Nuvem Atualizada');
-      showToast(`Backup atualizado na nuvem com sucesso! (Bin: ${binId})`, 'success');
-    }
-  } catch (err) {
-    console.error('Falha ao enviar backup para o JSONBin:', err);
-    setCloudStatus('error', '⚠️ Erro na Nuvem');
-    showToast(`Falha ao enviar backup para a nuvem: ${err.message || err}`, 'error');
-  } finally {
-    if (DOM.btnSyncToCloud) {
-      DOM.btnSyncToCloud.disabled = false;
-      DOM.btnSyncToCloud.style.opacity = '';
-    }
+    return normalizeScopeUid(localStorage.getItem(STORAGE_KEYS.ACTIVE_AUTH_UID));
+  } catch (e) {
+    return null;
   }
 }
 
-async function syncFromCloud() {
-  let apiKey = (DOM.jsonbinApiKey ? DOM.jsonbinApiKey.value : '').trim();
-  let binId = (DOM.jsonbinBinId ? DOM.jsonbinBinId.value : '').trim();
-
-  if (!apiKey) {
-    apiKey = getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '';
-    if (DOM.jsonbinApiKey && apiKey) DOM.jsonbinApiKey.value = apiKey;
+function mapFirebaseAuthError(err) {
+  const code = err && err.code ? String(err.code) : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Login cancelado: a janela de autenticação do Google foi fechada antes de concluir.';
+    case 'auth/popup-blocked':
+      return 'O navegador bloqueou a janela de login. Permita pop-ups para este endereço e tente novamente.';
+    case 'auth/network-request-failed':
+      return 'Falha de conexão com a internet durante a autenticação. O uso local permanece disponível.';
+    case 'auth/unauthorized-domain':
+      return 'Este domínio ainda não está autorizado no Firebase Authentication. Verifique os domínios autorizados no console.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'O login com Google exige execução via HTTP/HTTPS (localhost ou GitHub Pages) e armazenamento web ativo.';
+    case 'auth/user-disabled':
+      return 'Esta conta de usuário foi desativada no projeto Firebase.';
+    default:
+      return 'Não foi possível concluir a autenticação com Google no momento. Seus dados locais permanecem protegidos.';
   }
-  if (!binId) {
-    binId = getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '';
-    if (DOM.jsonbinBinId && binId) DOM.jsonbinBinId.value = binId;
-  }
+}
 
-  if (!apiKey) {
-    showToast('Erro: É necessário introduzir a sua API Key (X-Master-Key) para restaurar da nuvem.', 'error');
-    DOM.jsonbinApiKey?.focus();
-    return;
-  }
-
-  if (!binId) {
-    showToast('Erro: É necessário indicar o Bin ID para restaurar os dados da nuvem.', 'error');
-    DOM.jsonbinBinId?.focus();
-    return;
-  }
-
-  if (DOM.btnSyncFromCloud) {
-    DOM.btnSyncFromCloud.disabled = true;
-    DOM.btnSyncFromCloud.style.opacity = '0.7';
-  }
-  setCloudStatus('syncing', '🔄 A sincronizar...');
-
-  try {
-    const response = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
-      method: 'GET',
-      headers: {
-        'X-Master-Key': apiKey
-      },
-      signal: getFetchSignal()
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.message || `Erro ${response.status}: Bin ID ou API Key inválidos.`);
+function clearActiveFormsAndSelection() {
+  if (typeof window !== 'undefined' && window.Financas) {
+    if (typeof window.Financas.cancelEditingTransaction === 'function') {
+      window.Financas.cancelEditingTransaction();
     }
-
-    const data = await response.json();
-    const record = data?.record || data;
-
-    const incomingCats = record.categorias || record.categories || [];
-    const incomingTrans = record.lancamentos || record.transactions || [];
-    const incomingTags = record.tags || record.finance_tags || [];
-
-    if (!Array.isArray(incomingCats)) {
-      throw new Error('A estrutura dos dados na nuvem é inválida (categorias ausentes ou formato incorreto).');
+    if (typeof window.Financas.cancelEditingCategory === 'function') {
+      window.Financas.cancelEditingCategory();
     }
-
-    const cloudLastUpdated = Number(record.lastUpdated) || 0;
-    const localLastUpdated = Number(AppState.lastUpdated) || 0;
-
-    if (localLastUpdated > cloudLastUpdated) {
-      const forceDownload = window.confirm(
-        'Atenção: Você tem alterações locais que ainda não foram enviadas para a nuvem. Baixar os dados agora vai apagar o seu trabalho não salvo. Deseja forçar o download?'
-      );
-      if (!forceDownload) {
-        setCloudStatus('synced', '☁️ Nuvem Atualizada');
-        return;
-      }
+    if (typeof window.Financas.closeChartsModal === 'function') {
+      window.Financas.closeChartsModal();
     }
-
-    AppState.categories = incomingCats.map((c, i) => normalizeCategory(c, i));
-    AppState.transactions = incomingTrans.map((t, i) => normalizeTransaction(t, i));
-    if (Array.isArray(incomingTags)) {
-      AppState.tags = incomingTags.map(t => String(t).trim()).filter(Boolean);
-      saveTags(AppState.tags, true);
-      if (typeof window !== 'undefined' && typeof window.Financas?.renderTagSelectOptions === 'function') {
-        window.Financas.renderTagSelectOptions();
-      }
-      if (typeof window !== 'undefined' && typeof window.Financas?.renderManageTagsList === 'function') {
-        window.Financas.renderManageTagsList();
-      }
-    }
-
-    saveCategories(AppState.categories, true);
-    saveTransactions(AppState.transactions, true);
-
-    touchLastUpdated(cloudLastUpdated || Date.now());
-
-    refreshUI();
-
-    setCloudStatus('synced', '☁️ Nuvem Atualizada');
-    showToast(
-      `Dados restaurados da nuvem! ${AppState.categories.length} categorias e ${AppState.transactions.length} lançamentos recuperados.`,
-      'success'
-    );
-  } catch (err) {
-    console.error('Falha ao restaurar dados do JSONBin:', err);
-    setCloudStatus('error', '⚠️ Erro na Nuvem');
-    showToast(`Falha ao restaurar dados da nuvem: ${err.message || err}`, 'error');
-  } finally {
-    if (DOM.btnSyncFromCloud) {
-      DOM.btnSyncFromCloud.disabled = false;
-      DOM.btnSyncFromCloud.style.opacity = '';
+    if (typeof window.Financas.closeManageTagsModal === 'function') {
+      window.Financas.closeManageTagsModal();
     }
   }
+  AppState.editingTransactionId = null;
+  AppState.editingCategoryId = null;
+  AppState.activeCategoryId = null;
+  if (AppState.selectedTypeFilters && typeof AppState.selectedTypeFilters.clear === 'function') {
+    AppState.selectedTypeFilters.clear();
+  }
+}
+
+/**
+ * Cancela imediatamente qualquer operação assíncrona ou timer pendente da sessão anterior.
+ */
+function cancelPendingCloudOperations() {
+  authSessionEpoch += 1;
+  if (debouncedAutoCloudSync && typeof debouncedAutoCloudSync.cancel === 'function') {
+    debouncedAutoCloudSync.cancel();
+  }
+  isCheckingStartupCloud = false;
+  return authSessionEpoch;
 }
 
 /**
@@ -1854,8 +1785,474 @@ function refreshUI() {
 }
 
 /**
- * Comparador de Estado / Fingerprint (inspirado em areMovieListsEqual do Multiverso)
- * Detecta se categorias, lançamentos e tags locais e remotos são idênticos em conteúdo.
+ * Alterna atomicamente o escopo de dados locais (null = modo local sem login; string = UID autenticado).
+ * Limpa a memória imediatamente antes da troca para impedir qualquer exposição ou transferência entre contas.
+ */
+function applySessionScope(targetUid, { updateCrossTabMarker = true, forceReload = false } = {}) {
+  const normalizedTarget = normalizeScopeUid(targetUid);
+  const currentUid = getActiveScopeUid();
+
+  cancelPendingCloudOperations();
+
+  if (!forceReload && normalizedTarget === currentUid && !wasRestoringPersistedSession) {
+    if (updateCrossTabMarker) {
+      setActiveAuthMarker(normalizedTarget);
+    }
+    updateLastUpdatedUI(AppState.lastUpdated);
+    renderCloudAuthUI();
+    return;
+  }
+
+  setStorageTransitionLock(true);
+  try {
+    clearActiveFormsAndSelection();
+
+    // Limpa imediatamente o estado em memória antes de mudar o escopo
+    AppState.categories = [];
+    AppState.transactions = [];
+    AppState.tags = [];
+    AppState.lastUpdated = 0;
+
+    setStorageScope(normalizedTarget);
+    if (updateCrossTabMarker) {
+      setActiveAuthMarker(normalizedTarget);
+    }
+    wasRestoringPersistedSession = false;
+  } finally {
+    setStorageTransitionLock(false);
+  }
+
+  // Carrega estritamente os dados pertencentes ao novo escopo
+  AppState.categories = loadCategories();
+  AppState.transactions = loadTransactions();
+  AppState.tags = loadTags();
+  AppState.lastUpdated = loadLastUpdated();
+
+  if (AppState.currentRoute === 'category') {
+    if (typeof window !== 'undefined' && typeof window.Financas?.navigateTo === 'function') {
+      window.Financas.navigateTo('dashboard');
+    } else {
+      AppState.currentRoute = 'dashboard';
+    }
+  }
+
+  updateLastUpdatedUI(AppState.lastUpdated);
+  refreshUI();
+  renderCloudAuthUI();
+}
+
+function updateHeaderAndBadgeStatus() {
+  let badgeLabel = 'Modo Local';
+
+  if (authStateStatus === 'loading') {
+    setCloudStatus('syncing', '🔄 Verificando conta...');
+    badgeLabel = 'Verificando...';
+  } else if (authStateStatus === 'authenticated' && currentAuthUser) {
+    setCloudStatus('pending', '👤 Conta Conectada (Local)');
+    badgeLabel = 'Google Conectado';
+  } else if (authStateStatus === 'file_protocol') {
+    setCloudStatus('disconnected', '💻 Modo Local');
+    badgeLabel = 'Arquivo Local';
+  } else if (authStateStatus === 'unavailable') {
+    setCloudStatus('disconnected', '💻 Modo Local');
+    badgeLabel = 'Modo Local';
+  } else {
+    setCloudStatus('disconnected', '💻 Modo Local');
+    badgeLabel = 'Sem Login';
+  }
+
+  if (DOM.cloudBadgeText) {
+    DOM.cloudBadgeText.textContent = badgeLabel;
+  }
+}
+
+function renderCloudAuthUI() {
+  updateHeaderAndBadgeStatus();
+
+  const isAuthenticated = authStateStatus === 'authenticated' && Boolean(currentAuthUser);
+  const isLoading = authStateStatus === 'loading';
+  const isFileProto = authStateStatus === 'file_protocol';
+
+  if (DOM.cloudAuthModeLabel) {
+    DOM.cloudAuthModeLabel.textContent = isAuthenticated
+      ? 'Conta Google autenticada (armazenamento local isolado por conta)'
+      : 'Modo sem login ativo (armazenamento exclusivamente local neste navegador)';
+  }
+
+  if (DOM.cloudAuthAccountBox) {
+    DOM.cloudAuthAccountBox.classList.toggle('is-authenticated', isAuthenticated);
+  }
+
+  if (DOM.cloudAuthUserName) {
+    if (isAuthenticated) {
+      DOM.cloudAuthUserName.textContent = currentAuthUser.displayName || 'Conta Google Conectada';
+    } else if (isLoading) {
+      DOM.cloudAuthUserName.textContent = 'Verificando sessão...';
+    } else {
+      DOM.cloudAuthUserName.textContent = 'Nenhuma conta Google conectada';
+    }
+  }
+
+  if (DOM.cloudAuthUserEmail) {
+    if (isAuthenticated) {
+      DOM.cloudAuthUserEmail.textContent = currentAuthUser.email || `UID: ${currentAuthUser.uid}`;
+    } else {
+      DOM.cloudAuthUserEmail.textContent = 'Você pode utilizar todas as funções financeiras localmente sem fazer login.';
+    }
+  }
+
+  if (DOM.cloudAuthAvatar) {
+    if (isAuthenticated) {
+      const initialSource = (currentAuthUser.displayName || currentAuthUser.email || 'G').trim();
+      const initial = escapeHTML(initialSource.charAt(0).toUpperCase() || 'G');
+      DOM.cloudAuthAvatar.innerHTML = `<span class="auth-avatar-initial">${initial}</span>`;
+      DOM.cloudAuthAvatar.classList.add('is-authenticated');
+    } else {
+      DOM.cloudAuthAvatar.innerHTML = `
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+          <circle cx="12" cy="7" r="4"></circle>
+        </svg>
+      `;
+      DOM.cloudAuthAvatar.classList.remove('is-authenticated');
+    }
+  }
+
+  if (DOM.btnGoogleLogin) {
+    DOM.btnGoogleLogin.style.display = isAuthenticated ? 'none' : 'inline-flex';
+    DOM.btnGoogleLogin.disabled = isLoading || isFileProto;
+    DOM.btnGoogleLogin.style.opacity = (isLoading || isFileProto) ? '0.65' : '';
+    DOM.btnGoogleLogin.title = isFileProto
+      ? 'Disponível ao abrir via localhost ou GitHub Pages (HTTP/HTTPS)'
+      : 'Entrar com sua conta Google';
+  }
+
+  if (DOM.btnGoogleLogout) {
+    DOM.btnGoogleLogout.style.display = isAuthenticated ? 'inline-flex' : 'none';
+    DOM.btnGoogleLogout.disabled = isLoading;
+    DOM.btnGoogleLogout.style.opacity = isLoading ? '0.65' : '';
+  }
+
+  if (DOM.cloudAuthFeedback) {
+    if (authFeedbackMessage) {
+      DOM.cloudAuthFeedback.textContent = authFeedbackMessage;
+      DOM.cloudAuthFeedback.className = `cloud-auth-feedback feedback-${authFeedbackType}`;
+      DOM.cloudAuthFeedback.style.display = 'block';
+    } else {
+      DOM.cloudAuthFeedback.textContent = '';
+      DOM.cloudAuthFeedback.style.display = 'none';
+    }
+  }
+
+  updateLastUpdatedUI(AppState.lastUpdated);
+}
+
+function handleFirebaseUserChange(firebaseUser) {
+  if (firebaseUser && firebaseUser.uid) {
+    const cleanUid = normalizeScopeUid(firebaseUser.uid);
+    currentAuthUser = {
+      uid: cleanUid,
+      displayName: firebaseUser.displayName ? String(firebaseUser.displayName).trim() : '',
+      email: firebaseUser.email ? String(firebaseUser.email).trim() : '',
+      photoURL: firebaseUser.photoURL ? String(firebaseUser.photoURL).trim() : ''
+    };
+    authStateStatus = 'authenticated';
+    authFeedbackMessage = '';
+    setCrossTabSessionEnforced(true);
+    applySessionScope(cleanUid, { updateCrossTabMarker: true });
+  } else {
+    currentAuthUser = null;
+    authStateStatus = 'unauthenticated';
+    setCrossTabSessionEnforced(true);
+    applySessionScope(null, { updateCrossTabMarker: true });
+  }
+}
+
+async function initFirebaseAuth() {
+  if (isFileProtocolEnvironment()) {
+    currentAuthUser = null;
+    authStateStatus = 'file_protocol';
+    authFeedbackType = 'info';
+    authFeedbackMessage = 'Modo arquivo local (file:///) detectado: todas as funcionalidades locais estão ativas. Para entrar com Google, abra via localhost ou GitHub Pages.';
+    if (getActiveScopeUid() !== null) {
+      applySessionScope(null, { updateCrossTabMarker: false, forceReload: true });
+    } else {
+      renderCloudAuthUI();
+    }
+    return { status: 'file_protocol' };
+  }
+
+  if (firebaseAuthInstance) {
+    renderCloudAuthUI();
+    return { status: authStateStatus, user: getCurrentAuthUser() };
+  }
+
+  if (initAuthPromise) {
+    return initAuthPromise;
+  }
+
+  const persistedMarkerUid = getActiveAuthMarker();
+  if (persistedMarkerUid && getActiveScopeUid() === null) {
+    // Segura exibição até o Firebase confirmar a sessão persistida, evitando flash do modo sem login
+    wasRestoringPersistedSession = true;
+    setStorageTransitionLock(true);
+    AppState.categories = [];
+    AppState.transactions = [];
+    AppState.tags = [];
+    AppState.lastUpdated = 0;
+    refreshUI();
+  }
+
+  authStateStatus = 'loading';
+  renderCloudAuthUI();
+
+  initAuthPromise = (async () => {
+    try {
+      const modules = await firebaseSdkLoader();
+      firebaseSdkModules = modules;
+      const { appMod, authMod } = modules;
+
+      if (!appMod || !authMod || typeof appMod.initializeApp !== 'function' || typeof authMod.getAuth !== 'function') {
+        throw new Error('Módulos de autenticação do Firebase inválidos ou incompletos.');
+      }
+
+      if (typeof appMod.getApps === 'function' && appMod.getApps().length > 0 && typeof appMod.getApp === 'function') {
+        firebaseAppInstance = appMod.getApp();
+      } else {
+        firebaseAppInstance = appMod.initializeApp(FIREBASE_CONFIG);
+      }
+
+      firebaseAuthInstance = authMod.getAuth(firebaseAppInstance);
+
+      if (typeof authMod.setPersistence === 'function' && authMod.browserLocalPersistence) {
+        try {
+          await authMod.setPersistence(firebaseAuthInstance, authMod.browserLocalPersistence);
+        } catch (persistErr) {
+          console.warn('[Firebase Auth] Persistência local indisponível neste navegador, mantendo sessão atual:', persistErr);
+        }
+      }
+
+      await new Promise((resolve) => {
+        let resolvedInitial = false;
+        const safetyTimer = setTimeout(() => {
+          if (!resolvedInitial) {
+            resolvedInitial = true;
+            resolve();
+          }
+        }, 6000);
+
+        authUnsubscribe = authMod.onAuthStateChanged(
+          firebaseAuthInstance,
+          (user) => {
+            setStorageTransitionLock(false);
+            handleFirebaseUserChange(user);
+            if (!resolvedInitial) {
+              resolvedInitial = true;
+              clearTimeout(safetyTimer);
+              resolve();
+            }
+          },
+          (err) => {
+            console.warn('[Firebase Auth] Erro no observador de sessão:', err);
+            setStorageTransitionLock(false);
+            currentAuthUser = null;
+            authStateStatus = 'unavailable';
+            authFeedbackType = 'warning';
+            authFeedbackMessage = mapFirebaseAuthError(err);
+            applySessionScope(null, { updateCrossTabMarker: false, forceReload: wasRestoringPersistedSession });
+            if (!resolvedInitial) {
+              resolvedInitial = true;
+              clearTimeout(safetyTimer);
+              resolve();
+            }
+          }
+        );
+      });
+
+      return { status: authStateStatus, user: getCurrentAuthUser() };
+    } catch (err) {
+      console.warn('[Firebase Auth] Falha ao carregar SDK do Firebase (modo local mantido):', err);
+      setStorageTransitionLock(false);
+      firebaseAuthInstance = null;
+      currentAuthUser = null;
+      authStateStatus = 'unavailable';
+      authFeedbackType = 'warning';
+      authFeedbackMessage = 'Serviço de autenticação indisponível no momento (verifique sua conexão com a internet). O aplicativo continua funcionando normalmente no modo local.';
+
+      if (wasRestoringPersistedSession || getActiveScopeUid() !== null) {
+        wasRestoringPersistedSession = false;
+        applySessionScope(null, { updateCrossTabMarker: false, forceReload: true });
+      } else {
+        renderCloudAuthUI();
+      }
+      return { status: 'unavailable', error: err };
+    } finally {
+      initAuthPromise = null;
+    }
+  })();
+
+  return initAuthPromise;
+}
+
+async function signInWithGoogle() {
+  if (isFileProtocolEnvironment()) {
+    authFeedbackType = 'warning';
+    authFeedbackMessage = 'O login com Google não é suportado via arquivo local (file:///). Abra via localhost ou GitHub Pages para autenticar.';
+    renderCloudAuthUI();
+    showToast(authFeedbackMessage, 'error');
+    return { status: 'file_protocol' };
+  }
+
+  authFeedbackMessage = '';
+  renderCloudAuthUI();
+
+  if (!firebaseAuthInstance || !firebaseSdkModules) {
+    const initRes = await initFirebaseAuth();
+    if (!firebaseAuthInstance || !firebaseSdkModules) {
+      showToast(authFeedbackMessage || 'Serviço de autenticação indisponível.', 'error');
+      return initRes;
+    }
+  }
+
+  const { authMod } = firebaseSdkModules;
+  const epochBeforePopup = authSessionEpoch;
+
+  if (DOM.btnGoogleLogin) {
+    DOM.btnGoogleLogin.disabled = true;
+    DOM.btnGoogleLogin.style.opacity = '0.7';
+  }
+  setCloudStatus('syncing', '🔄 Autenticando...');
+
+  try {
+    const provider = new authMod.GoogleAuthProvider();
+    if (typeof provider.setCustomParameters === 'function') {
+      provider.setCustomParameters({ prompt: 'select_account' });
+    }
+
+    const credentialResult = await authMod.signInWithPopup(firebaseAuthInstance, provider);
+    const signedUser = credentialResult && credentialResult.user ? credentialResult.user : firebaseAuthInstance.currentUser;
+
+    if (signedUser && signedUser.uid) {
+      handleFirebaseUserChange(signedUser);
+      const label = currentAuthUser?.email || currentAuthUser?.displayName || 'Conta Google';
+      showToast(`Conectado como ${label}. Perfil local isolado ativo!`, 'success');
+      return { status: 'authenticated', user: getCurrentAuthUser(), previousEpoch: epochBeforePopup };
+    }
+
+    renderCloudAuthUI();
+    return { status: authStateStatus };
+  } catch (err) {
+    console.warn('[Firebase Auth] Falha no login com Google:', err);
+    authFeedbackType = (err && (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request'))
+      ? 'info'
+      : 'error';
+    authFeedbackMessage = mapFirebaseAuthError(err);
+    renderCloudAuthUI();
+    showToast(authFeedbackMessage, authFeedbackType === 'info' ? 'info' : 'error');
+    return { status: 'error', code: err?.code || 'unknown', message: authFeedbackMessage };
+  } finally {
+    if (DOM.btnGoogleLogin && authStateStatus !== 'authenticated' && !isFileProtocolEnvironment()) {
+      DOM.btnGoogleLogin.disabled = false;
+      DOM.btnGoogleLogin.style.opacity = '';
+    }
+  }
+}
+
+async function signOutGoogle() {
+  cancelPendingCloudOperations();
+  authFeedbackMessage = '';
+
+  if (DOM.btnGoogleLogout) {
+    DOM.btnGoogleLogout.disabled = true;
+    DOM.btnGoogleLogout.style.opacity = '0.7';
+  }
+
+  try {
+    if (firebaseAuthInstance && firebaseSdkModules?.authMod?.signOut) {
+      await firebaseSdkModules.authMod.signOut(firebaseAuthInstance);
+    }
+    currentAuthUser = null;
+    authStateStatus = firebaseAuthInstance ? 'unauthenticated' : authStateStatus;
+    applySessionScope(null, { updateCrossTabMarker: true, forceReload: true });
+    showToast('Sessão encerrada. Você está agora no modo local sem login.', 'info');
+    return { status: 'unauthenticated' };
+  } catch (err) {
+    console.warn('[Firebase Auth] Erro ao encerrar sessão:', err);
+    authFeedbackType = 'error';
+    authFeedbackMessage = 'Não foi possível encerrar a sessão completamente. Tente novamente.';
+    renderCloudAuthUI();
+    showToast(authFeedbackMessage, 'error');
+    return { status: 'error', error: err };
+  } finally {
+    if (DOM.btnGoogleLogout) {
+      DOM.btnGoogleLogout.disabled = false;
+      DOM.btnGoogleLogout.style.opacity = '';
+    }
+  }
+}
+
+/**
+ * Sincroniza mudanças de sessão ou dados locais realizadas em outras abas do mesmo navegador.
+ */
+function handleCrossTabStorageEvent(event) {
+  if (!event || !event.key) return;
+
+  if (event.key === STORAGE_KEYS.ACTIVE_AUTH_UID) {
+    const externalUid = normalizeScopeUid(event.newValue);
+    const localActiveUid = getActiveScopeUid();
+
+    if (externalUid === localActiveUid) return;
+
+    cancelPendingCloudOperations();
+
+    if (externalUid === null) {
+      // Outra aba efetuou logout: remove imediatamente dados autenticados da memória e volta ao escopo local
+      currentAuthUser = null;
+      if (authStateStatus === 'authenticated') {
+        authStateStatus = 'unauthenticated';
+      }
+      applySessionScope(null, { updateCrossTabMarker: false, forceReload: true });
+      return;
+    }
+
+    // Outra aba entrou em outra conta: limpa imediatamente os dados da conta anterior
+    const sdkCurrentUser = firebaseAuthInstance && firebaseAuthInstance.currentUser;
+    if (sdkCurrentUser && normalizeScopeUid(sdkCurrentUser.uid) === externalUid) {
+      handleFirebaseUserChange(sdkCurrentUser);
+    } else {
+      // Caso o evento storage chegue antes do onAuthStateChanged do IndexedDB, isola o escopo imediatamente
+      currentAuthUser = {
+        uid: externalUid,
+        displayName: currentAuthUser && currentAuthUser.uid === externalUid ? currentAuthUser.displayName : 'Conta Google Conectada',
+        email: currentAuthUser && currentAuthUser.uid === externalUid ? currentAuthUser.email : '',
+        photoURL: ''
+      };
+      authStateStatus = 'authenticated';
+      applySessionScope(externalUid, { updateCrossTabMarker: false, forceReload: true });
+    }
+    return;
+  }
+
+  // Se outra aba atualizou categorias, lançamentos ou tags do MESMO escopo ativo, recarrega em memória
+  const activeKeys = [
+    getScopedStorageKey('CATEGORIES'),
+    getScopedStorageKey('TRANSACTIONS'),
+    getScopedStorageKey('TAGS'),
+    getScopedStorageKey('LAST_UPDATED')
+  ];
+
+  if (activeKeys.includes(event.key)) {
+    AppState.categories = loadCategories();
+    AppState.transactions = loadTransactions();
+    AppState.tags = loadTags();
+    AppState.lastUpdated = loadLastUpdated();
+    updateLastUpdatedUI(AppState.lastUpdated);
+    refreshUI();
+  }
+}
+
+/**
+ * Comparador semântico de estados (preservado para testes e para a Etapa 2 de sincronização RTDB).
  */
 function areStatesEqual(localState, remoteRecord) {
   if (!remoteRecord || typeof remoteRecord !== 'object') return false;
@@ -1880,23 +2277,24 @@ function areStatesEqual(localState, remoteRecord) {
     return false;
   }
 
-  // Fingerprint das categorias
-  const catFingerprint = (list) => list.map(c => 
+  const catFingerprint = (list) => list.map(c =>
     `${String(c.id || '')}|${String(c.name || '').trim().toLowerCase()}|${String(c.type || '').trim().toLowerCase()}`
   ).sort().join(';;');
   if (catFingerprint(localCats) !== catFingerprint(remoteCats)) return false;
 
-  // Fingerprint das tags
   const tagFingerprint = (list) => list.map(t => String(t || '').trim().toLowerCase()).sort().join(';;');
   if (tagFingerprint(localTags) !== tagFingerprint(remoteTags)) return false;
 
-  // Fingerprint dos lançamentos
-  const transFingerprint = (list) => list.map(t => 
+  const transFingerprint = (list) => list.map(t =>
     `${String(t.id || '')}|${Number(t.value || 0)}|${Number(t.monthIndex || 0)}|${Number(t.year || 0)}|${String(t.description || '').trim()}|${String(t.installment || '').trim()}|${Boolean(t.isPaid)}|${String(t.tag || '').trim()}|${String(t.groupId || '')}|${String(t.linkedId || '')}|${String(t.categoryId || '')}|${String(t.categoryName || '').trim().toLowerCase()}|${String(t.categoryType || '').trim().toLowerCase()}|${Boolean(t.isRevenue)}`
   ).sort().join(';;');
 
   return transFingerprint(localTrans) === transFingerprint(remoteTrans);
 }
+
+// =============================================================================
+// PROTEÇÃO ETAPA 1: BLOQUEIO DE SINCRONIZAÇÃO REMOTA & DESATIVAÇÃO DO JSONBIN
+// =============================================================================
 
 let isCheckingStartupCloud = false;
 
@@ -1904,293 +2302,82 @@ function resetStartupSyncLock() {
   isCheckingStartupCloud = false;
 }
 
-/**
- * Verificação e Sincronização Inteligente de Inicialização
- * Executada sempre ao abrir o SPA e ao retornar o foco à aba.
- */
-async function checkAndSyncCloudOnStartup({ silent = true, showNotification = true, force = false } = {}) {
-  const apiKey = (getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '').trim();
-  const binId = (getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '').trim();
-
-  if (!apiKey || !binId) {
-    setCloudStatus('disconnected', '☁️ Nuvem Desconectada');
-    return { status: 'disconnected' };
-  }
-
-  if (force) {
-    isCheckingStartupCloud = false;
-  }
-
-  if (isCheckingStartupCloud) {
-    return { status: 'busy' };
-  }
-  isCheckingStartupCloud = true;
-
-  setCloudStatus('syncing', '🔄 Verificando nuvem...');
-
-  try {
-    const response = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
-      method: 'GET',
-      headers: {
-        'X-Master-Key': apiKey
-      },
-      signal: getFetchSignal()
-    });
-
-    if (!response.ok) {
-      console.warn(`[Cloud Startup Check] Status retornado: ${response.status}`);
-      setCloudStatus('error', '⚠️ Erro ao verificar nuvem');
-      return { status: 'error', code: response.status };
-    }
-
-    const data = await response.json();
-    const record = data?.record || data;
-
-    const incomingCats = record.categorias || record.categories || [];
-    const incomingTrans = record.lancamentos || record.transactions || [];
-    const incomingTags = record.tags || record.finance_tags || [];
-
-    if (!Array.isArray(incomingCats)) {
-      setCloudStatus('error', '⚠️ Formato de nuvem inválido');
-      return { status: 'invalid_format' };
-    }
-
-    const cloudLastUpdated = Number(record.lastUpdated) || 0;
-    const localLastUpdated = Number(AppState.lastUpdated) || 0;
-
-    const areEqual = areStatesEqual(AppState, record);
-
-    // 1. Conteúdo 100% igual: alinha timestamp se necessário e finaliza
-    if (areEqual) {
-      if (cloudLastUpdated > localLastUpdated) {
-        touchLastUpdated(cloudLastUpdated);
-      }
-      setCloudStatus('synced', '☁️ Nuvem Atualizada');
-      return { status: 'up_to_date' };
-    }
-
-    const localIsEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0;
-    const remoteHasData = incomingCats.length > 0 || incomingTrans.length > 0;
-
-    // 2. Nuvem é mais recente OU local está vazio com nuvem preenchida
-    if (cloudLastUpdated > localLastUpdated || (localIsEmpty && remoteHasData)) {
-      if (!localIsEmpty) {
-        const cloudDateStr = formatTimestamp(cloudLastUpdated);
-        const confirmRestore = (typeof window !== 'undefined' && typeof window.confirm === 'function')
-          ? window.confirm(
-              `Existe uma versão mais recente na nuvem (atualizada em ${cloudDateStr}).\n\nDeseja carregar a versão da nuvem agora?\n\n[OK] = Carregar da nuvem\n[Cancelar] = Manter dados deste aparelho`
-            )
-          : true;
-
-        if (!confirmRestore) {
-          console.log('[Cloud Startup Check] Usuário optou por manter os dados locais.');
-          setCloudStatus('synced', '☁️ Nuvem Atualizada');
-          return { status: 'user_kept_local' };
-        }
-      }
-
-      console.log('[Cloud Startup Check] Versão mais recente encontrada na nuvem. Sincronizando...');
-
-      AppState.categories = incomingCats.map((c, i) => normalizeCategory(c, i));
-      AppState.transactions = incomingTrans.map((t, i) => normalizeTransaction(t, i));
-      if (Array.isArray(incomingTags)) {
-        AppState.tags = incomingTags.map(t => String(t).trim()).filter(Boolean);
-        saveTags(AppState.tags, true);
-      }
-
-      saveCategories(AppState.categories, true);
-      saveTransactions(AppState.transactions, true);
-
-      touchLastUpdated(cloudLastUpdated || Date.now());
-
-      refreshUI();
-
-      setCloudStatus('synced', '☁️ Nuvem Atualizada');
-
-      if (showNotification) {
-        showToast('☁️ Nuvem: dados atualizados com sua versão mais recente!', 'success');
-      }
-
-      return { status: 'updated_from_cloud', cloudLastUpdated };
-    }
-
-    // 3. Local é mais recente que a nuvem (alterações locais pendentes)
-    if (localLastUpdated > cloudLastUpdated) {
-      console.log('[Cloud Startup Check] Local mais recente que a nuvem. Disparando envio...');
-      setCloudStatus('syncing', '🔄 A sincronizar...');
-      triggerCloudSync();
-      return { status: 'sync_to_cloud_triggered' };
-    }
-
-    // 4. Timestamps iguais mas dados diferentes: solicita confirmação antes de adotar nuvem
-    if (!localIsEmpty) {
-      const confirmRestore = (typeof window !== 'undefined' && typeof window.confirm === 'function')
-        ? window.confirm(
-            'Detectamos dados diferentes na nuvem com a mesma data/hora.\n\nDeseja carregar a versão da nuvem?\n\n[OK] = Carregar da nuvem\n[Cancelar] = Manter dados deste aparelho'
-          )
-        : true;
-
-      if (!confirmRestore) {
-        console.log('[Cloud Startup Check] Usuário optou por manter os dados locais.');
-        setCloudStatus('synced', '☁️ Nuvem Atualizada');
-        return { status: 'user_kept_local' };
-      }
-    }
-
-    AppState.categories = incomingCats.map((c, i) => normalizeCategory(c, i));
-    AppState.transactions = incomingTrans.map((t, i) => normalizeTransaction(t, i));
-    if (Array.isArray(incomingTags)) {
-      AppState.tags = incomingTags.map(t => String(t).trim()).filter(Boolean);
-      saveTags(AppState.tags, true);
-    }
-    saveCategories(AppState.categories, true);
-    saveTransactions(AppState.transactions, true);
-    touchLastUpdated(cloudLastUpdated || Date.now());
-    refreshUI();
-    setCloudStatus('synced', '☁️ Nuvem Atualizada');
-    return { status: 'aligned_with_cloud' };
-
-  } catch (err) {
-    console.warn('[Cloud Startup Check] Modo offline ou erro de rede:', err);
-    setCloudStatus('error', '☁️ Modo Offline');
-    return { status: 'offline', error: err };
-  } finally {
-    isCheckingStartupCloud = false;
-  }
+function loadCloudCredentials() {
+  renderCloudAuthUI();
 }
 
-let lastFocusCheckTs = 0;
+function saveCloudCredentials() {
+  showToast(STAGE1_SYNC_NOTICE, 'info');
+}
 
-/**
- * Escuta eventos de visibilidade da página e foco para verificar atualizações
- * quando o usuário retorna à aba (com throttle de 30 segundos), e garante
- * envio imediato de alterações pendentes ao sair ou trocar de aba.
- */
-function setupCloudFocusListener() {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+async function syncToCloud() {
+  showToast(STAGE1_SYNC_NOTICE, 'info');
+  return { status: 'stage1_sync_unavailable' };
+}
 
-  const handleFocusCheck = () => {
-    if (document.visibilityState === 'visible') {
-      const now = Date.now();
-      if (now - lastFocusCheckTs >= 30000) {
-        lastFocusCheckTs = now;
-        checkAndSyncCloudOnStartup({ silent: true, showNotification: true });
-      }
-    } else if (document.visibilityState === 'hidden') {
-      // Ao trocar de aba ou minimizar, envia imediatamente se houver sincronização pendente
-      if (typeof debouncedAutoCloudSync?.flush === 'function') {
-        debouncedAutoCloudSync.flush();
-      }
-    }
-  };
+async function syncFromCloud() {
+  showToast(STAGE1_SYNC_NOTICE, 'info');
+  return { status: 'stage1_sync_unavailable' };
+}
 
-  const handlePageHide = () => {
-    if (typeof debouncedAutoCloudSync?.flush === 'function') {
-      debouncedAutoCloudSync.flush();
-    }
-  };
-
-  window.addEventListener('focus', handleFocusCheck);
-  document.addEventListener('visibilitychange', handleFocusCheck);
-  window.addEventListener('pagehide', handlePageHide);
+async function checkAndSyncCloudOnStartup() {
+  if (!currentAuthUser) {
+    updateHeaderAndBadgeStatus();
+    return { status: 'disconnected' };
+  }
+  updateHeaderAndBadgeStatus();
+  return { status: 'stage1_sync_unavailable' };
 }
 
 async function executeAutoCloudSync() {
-  const apiKey = (getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '').trim();
-  const binId = (getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '').trim();
-
-  if (!apiKey || !binId) {
-    return;
-  }
-
-  // Trava de segurança anti-sobrescrita: se o app local estiver vazio, NUNCA enviar automaticamente para a nuvem
-  if (AppState.categories.length === 0 && AppState.transactions.length === 0) {
-    console.warn('[AutoSync Abortado] Sessão local está vazia. Auto-save cancelado para proteger os dados da nuvem.');
-    return;
-  }
-
-  try {
-    const checkRes = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}/latest`, {
-      method: 'GET',
-      headers: {
-        'X-Master-Key': apiKey
-      },
-      signal: getFetchSignal()
-    });
-
-    if (checkRes.ok) {
-      const checkData = await checkRes.json();
-      const cloudRecord = checkData?.record || checkData;
-      const cloudLastUpdated = Number(cloudRecord?.lastUpdated) || 0;
-      const localLastUpdated = Number(AppState.lastUpdated) || 0;
-
-      const cloudCats = cloudRecord?.categorias || cloudRecord?.categories || [];
-      const cloudTrans = cloudRecord?.lancamentos || cloudRecord?.transactions || [];
-      const cloudHasData = (Array.isArray(cloudCats) && cloudCats.length > 0) || (Array.isArray(cloudTrans) && cloudTrans.length > 0);
-      const isLocalEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0;
-
-      if (isLocalEmpty && cloudHasData) {
-        console.warn('[AutoSync Bloqueado] Nuvem possui dados e a sessão local está vazia. Auto-save cancelado para proteger a nuvem.');
-        setCloudStatus('synced', '☁️ Nuvem Atualizada');
-        return;
-      }
-
-      if (cloudLastUpdated > localLastUpdated) {
-        console.warn('[AutoSync Abortado] Nuvem possui dados mais recentes que a sessão local. Auto-save abortado para evitar perda de dados.');
-        setCloudStatus('error', '⚠️ Conflito: Nuvem mais recente');
-        return;
-      }
-    }
-
-    setCloudStatus('syncing', '🔄 A sincronizar...');
-
-    const uploadTs = Date.now();
-    const payload = {
-      lastUpdated: uploadTs,
-      categorias: AppState.categories,
-      lancamentos: AppState.transactions,
-      tags: AppState.tags || []
-    };
-
-    const response = await fetch(`https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Master-Key': apiKey
-      },
-      body: JSON.stringify(payload),
-      signal: getFetchSignal()
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.message || `Erro ${response.status} na API`);
-    }
-
-    touchLastUpdated(uploadTs);
-    setCloudStatus('synced', '☁️ Nuvem Atualizada');
-    console.log('[AutoSync] Dados sincronizados na nuvem com sucesso.');
-  } catch (err) {
-    console.error('[AutoSync] Falha na sincronização em segundo plano:', err);
-    setCloudStatus('error', '⚠️ Erro na Nuvem');
-  }
+  // Etapa 1: nenhuma requisição de rede é enviada ao JSONBin nem ao Realtime Database
+  return { status: 'stage1_sync_unavailable' };
 }
 
 const debouncedAutoCloudSync = debounce(executeAutoCloudSync, 3000);
 
 function triggerCloudSync() {
-  const apiKey = (getStoredString(STORAGE_KEYS.JSONBIN_KEY) || '').trim();
-  const binId = (getStoredString(STORAGE_KEYS.JSONBIN_BIN_ID) || '').trim();
-
-  if (!apiKey || !binId) {
-    return;
-  }
-
-  setCloudStatus('syncing', '🔄 A sincronizar...');
-  debouncedAutoCloudSync();
+  // Etapa 1: mantém dados apenas no armazenamento local isolado, sem disparar chamadas ao JSONBin
+  return;
 }
 
-// Vincula o triggerCloudSync como hook padrão para persistência no storage
+function setupCloudFocusListener() {
+  if (typeof window === 'undefined') return;
+  if (!crossTabListenerAttached) {
+    window.addEventListener('storage', handleCrossTabStorageEvent);
+    crossTabListenerAttached = true;
+  }
+}
+
+function resetFirebaseAuthForTests() {
+  if (typeof authUnsubscribe === 'function') {
+    try { authUnsubscribe(); } catch (e) {}
+  }
+  authUnsubscribe = null;
+  firebaseSdkModules = null;
+  firebaseAppInstance = null;
+  firebaseAuthInstance = null;
+  initAuthPromise = null;
+  currentAuthUser = null;
+  authStateStatus = 'idle';
+  authFeedbackMessage = '';
+  authFeedbackType = 'info';
+  wasRestoringPersistedSession = false;
+  protocolOverrideForTests = null;
+  firebaseSdkLoader = defaultFirebaseSdkLoader;
+  setCrossTabSessionEnforced(false);
+  setStorageTransitionLock(false);
+  setStorageScope(null);
+  cancelPendingCloudOperations();
+}
+
+setScopeMismatchHook((markerUid) => {
+  handleCrossTabStorageEvent({
+    key: STORAGE_KEYS.ACTIVE_AUTH_UID,
+    newValue: markerUid || ''
+  });
+});
+
 setCloudSyncHook(triggerCloudSync);
 
 // --- MÓDULO: js/router.js ---
@@ -3870,44 +4057,31 @@ function importBackup(e) {
 function clearAllLocalData(options = {}) {
   const skipReload = options && options.skipReload === true;
   const userInput = window.prompt(
-    "Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais, digite a palavra APAGAR:"
+    "Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais do perfil ativo, digite a palavra APAGAR:"
   );
 
   if (userInput && userInput.trim().toUpperCase() === "APAGAR") {
     isResettingData = true;
 
-    localStorage.removeItem(STORAGE_KEYS.CATEGORIES);
-    localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    localStorage.removeItem(STORAGE_KEYS.TAGS);
-    localStorage.removeItem('financas_tags');
-    localStorage.removeItem(STORAGE_KEYS.LAST_UPDATED);
-    localStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-    localStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
-
-    sessionStorage.removeItem(STORAGE_KEYS.CATEGORIES);
-    sessionStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-    sessionStorage.removeItem(STORAGE_KEYS.TAGS);
-    sessionStorage.removeItem('financas_tags');
-    sessionStorage.removeItem(STORAGE_KEYS.LAST_UPDATED);
-    sessionStorage.removeItem(STORAGE_KEYS.JSONBIN_KEY);
-    sessionStorage.removeItem(STORAGE_KEYS.JSONBIN_BIN_ID);
+    clearActiveScopeStorage();
 
     AppState.categories = [];
     AppState.transactions = [];
     AppState.tags = [];
     AppState.lastUpdated = 0;
 
-    if (DOM.jsonbinApiKey) DOM.jsonbinApiKey.value = '';
-    if (DOM.jsonbinBinId) DOM.jsonbinBinId.value = '';
-    if (typeof setCloudStatus === 'function') {
-      setCloudStatus('disconnected', '☁️ Nuvem Desconectada');
-    }
+    updateLastUpdatedUI(0);
+    rebuildSidebar();
+    renderCategoryTable();
+    renderDashboard();
 
-    showToast('Dados e credenciais apagados com sucesso. O sistema será reiniciado.', 'success');
+    showToast('Dados locais do perfil ativo apagados com sucesso. O sistema será reiniciado.', 'success');
 
     const isTestEnv = (typeof window !== 'undefined') && (Boolean(window.__TEST_RUNNER__) || Boolean(window.__FINANCAS_TEST_ENV__));
     if (!skipReload && !isTestEnv && typeof window !== 'undefined' && window.location) {
       setTimeout(() => window.location.reload(), 1200);
+    } else {
+      isResettingData = false;
     }
   } else {
     showToast('Ação cancelada. Seus dados estão seguros.', 'info');
@@ -4734,7 +4908,8 @@ function setupEventListeners() {
   if (DOM.btnGoToConfig) DOM.btnGoToConfig.addEventListener('click', () => navigateTo('configuracoes'));
   if (DOM.btnExportBackup) DOM.btnExportBackup.addEventListener('click', exportBackup);
   if (DOM.importBackupInput) DOM.importBackupInput.addEventListener('change', importBackup);
-  if (DOM.btnSaveCloudCreds) DOM.btnSaveCloudCreds.addEventListener('click', saveCloudCredentials);
+  if (DOM.btnGoogleLogin) DOM.btnGoogleLogin.addEventListener('click', signInWithGoogle);
+  if (DOM.btnGoogleLogout) DOM.btnGoogleLogout.addEventListener('click', signOutGoogle);
   if (DOM.btnSyncToCloud) DOM.btnSyncToCloud.addEventListener('click', syncToCloud);
   if (DOM.btnSyncFromCloud) DOM.btnSyncFromCloud.addEventListener('click', syncFromCloud);
 
@@ -4862,9 +5037,7 @@ function setupEventListeners() {
 
   window.addEventListener('beforeunload', () => {
     if (isResettingData) return;
-    StorageEngine.set(STORAGE_KEYS.CATEGORIES, AppState.categories);
-    StorageEngine.set(STORAGE_KEYS.TRANSACTIONS, AppState.transactions);
-    StorageEngine.set(STORAGE_KEYS.TAGS, AppState.tags);
+    persistActiveScopeSnapshot(AppState);
   });
 }
 
@@ -4889,12 +5062,15 @@ function init() {
   if (typeof setupCloudFocusListener === 'function') {
     setupCloudFocusListener();
   }
-  if (typeof checkAndSyncCloudOnStartup === 'function') {
-    checkAndSyncCloudOnStartup({ silent: true, showNotification: true });
+  if (typeof initFirebaseAuth === 'function') {
+    initFirebaseAuth();
   }
 }
 
 window.Financas = {
+  FIREBASE_SDK_VERSION,
+  FIREBASE_CONFIG,
+  LEGACY_STORAGE_KEYS,
   STORAGE_KEYS,
   DEFAULT_TAGS,
   CATEGORY_TYPES,
@@ -4902,6 +5078,15 @@ window.Financas = {
   MONTH_SHORT,
   DOM,
   StorageEngine,
+  normalizeScopeUid,
+  getActiveScopeUid,
+  getStorageScope,
+  setStorageScope,
+  getScopedStorageKey,
+  clearActiveScopeStorage,
+  persistActiveScopeSnapshot,
+  setCrossTabSessionEnforced,
+  isStorageTransitionLocked,
   normalizeCategoryType,
   normalizeCategory,
   normalizeTransaction,
@@ -4943,6 +5128,19 @@ window.Financas = {
   updateLastUpdatedUI,
   loadCloudCredentials,
   saveCloudCredentials,
+  initFirebaseAuth,
+  signInWithGoogle,
+  signOutGoogle,
+  getCurrentAuthUser,
+  getAuthStateSnapshot,
+  applySessionScope,
+  cancelPendingCloudOperations,
+  setFirebaseSdkLoader,
+  setProtocolForTests,
+  resetFirebaseAuthForTests,
+  handleCrossTabStorageEvent,
+  renderCloudAuthUI,
+  isFileProtocolEnvironment,
   syncToCloud,
   syncFromCloud,
   debounce,

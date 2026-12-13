@@ -122,7 +122,8 @@ function setupEventListeners() {
   if (DOM.btnGoToConfig) DOM.btnGoToConfig.addEventListener('click', () => navigateTo('configuracoes'));
   if (DOM.btnExportBackup) DOM.btnExportBackup.addEventListener('click', exportBackup);
   if (DOM.importBackupInput) DOM.importBackupInput.addEventListener('change', importBackup);
-  if (DOM.btnSaveCloudCreds) DOM.btnSaveCloudCreds.addEventListener('click', saveCloudCredentials);
+  if (DOM.btnGoogleLogin) DOM.btnGoogleLogin.addEventListener('click', signInWithGoogle);
+  if (DOM.btnGoogleLogout) DOM.btnGoogleLogout.addEventListener('click', signOutGoogle);
   if (DOM.btnSyncToCloud) DOM.btnSyncToCloud.addEventListener('click', syncToCloud);
   if (DOM.btnSyncFromCloud) DOM.btnSyncFromCloud.addEventListener('click', syncFromCloud);
 
@@ -250,9 +251,7 @@ function setupEventListeners() {
 
   window.addEventListener('beforeunload', () => {
     if (isResettingData) return;
-    StorageEngine.set(STORAGE_KEYS.CATEGORIES, AppState.categories);
-    StorageEngine.set(STORAGE_KEYS.TRANSACTIONS, AppState.transactions);
-    StorageEngine.set(STORAGE_KEYS.TAGS, AppState.tags);
+    persistActiveScopeSnapshot(AppState);
   });
 }
 
@@ -277,12 +276,15 @@ function init() {
   if (typeof setupCloudFocusListener === 'function') {
     setupCloudFocusListener();
   }
-  if (typeof checkAndSyncCloudOnStartup === 'function') {
-    checkAndSyncCloudOnStartup({ silent: true, showNotification: true });
+  if (typeof initFirebaseAuth === 'function') {
+    initFirebaseAuth();
   }
 }
 
 window.Financas = {
+  FIREBASE_SDK_VERSION,
+  FIREBASE_CONFIG,
+  LEGACY_STORAGE_KEYS,
   STORAGE_KEYS,
   DEFAULT_TAGS,
   CATEGORY_TYPES,
@@ -290,6 +292,15 @@ window.Financas = {
   MONTH_SHORT,
   DOM,
   StorageEngine,
+  normalizeScopeUid,
+  getActiveScopeUid,
+  getStorageScope,
+  setStorageScope,
+  getScopedStorageKey,
+  clearActiveScopeStorage,
+  persistActiveScopeSnapshot,
+  setCrossTabSessionEnforced,
+  isStorageTransitionLocked,
   normalizeCategoryType,
   normalizeCategory,
   normalizeTransaction,
@@ -331,6 +342,19 @@ window.Financas = {
   updateLastUpdatedUI,
   loadCloudCredentials,
   saveCloudCredentials,
+  initFirebaseAuth,
+  signInWithGoogle,
+  signOutGoogle,
+  getCurrentAuthUser,
+  getAuthStateSnapshot,
+  applySessionScope,
+  cancelPendingCloudOperations,
+  setFirebaseSdkLoader,
+  setProtocolForTests,
+  resetFirebaseAuthForTests,
+  handleCrossTabStorageEvent,
+  renderCloudAuthUI,
+  isFileProtocolEnvironment,
   syncToCloud,
   syncFromCloud,
   debounce,

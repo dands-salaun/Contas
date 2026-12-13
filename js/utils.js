@@ -157,6 +157,15 @@ export function debounce(fn, delay = 3000) {
     return Boolean(timer);
   };
 
+  debounced.cancel = function() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    lastArgs = null;
+    lastThis = null;
+  };
+
   return debounced;
 }
 
