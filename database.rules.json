@@ -1,0 +1,99 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        "financas": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['lastUpdated'])",
+          "lastUpdated": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "categorias": {
+            ".validate": "newData.hasChildren()",
+            "$catIdx": {
+              ".validate": "$catIdx.matches(/^(0|[1-9][0-9]*)$/) && $catIdx.length <= 5 && newData.hasChildren(['id', 'name', 'type'])",
+              "id": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "name": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 300"
+              },
+              "type": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "lancamentos": {
+            ".validate": "newData.hasChildren()",
+            "$txIdx": {
+              ".validate": "$txIdx.matches(/^(0|[1-9][0-9]*)$/) && $txIdx.length <= 6 && newData.hasChildren(['id', 'categoryName', 'year', 'monthIndex', 'value', 'isPaid'])",
+              "id": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "groupId": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "linkedId": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "categoryId": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "categoryName": {
+                ".validate": "newData.isString() && newData.val().length <= 300"
+              },
+              "categoryType": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120"
+              },
+              "year": {
+                ".validate": "newData.isNumber() && newData.val() >= 1900 && newData.val() <= 9999"
+              },
+              "monthIndex": {
+                ".validate": "newData.isNumber() && (newData.val() === 0 || newData.val() === 1 || newData.val() === 2 || newData.val() === 3 || newData.val() === 4 || newData.val() === 5 || newData.val() === 6 || newData.val() === 7 || newData.val() === 8 || newData.val() === 9 || newData.val() === 10 || newData.val() === 11)"
+              },
+              "description": {
+                ".validate": "newData.isString() && newData.val().length <= 2000"
+              },
+              "installment": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "value": {
+                ".validate": "newData.isNumber() && newData.val() >= -1000000000 && newData.val() <= 1000000000"
+              },
+              "isPaid": {
+                ".validate": "newData.isBoolean()"
+              },
+              "isRevenue": {
+                ".validate": "newData.isBoolean()"
+              },
+              "tag": {
+                ".validate": "newData.isString() && newData.val().length <= 200"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "tags": {
+            ".validate": "newData.hasChildren()",
+            "$tagIdx": {
+              ".validate": "$tagIdx.matches(/^(0|[1-9][0-9]*)$/) && $tagIdx.length <= 5 && newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
