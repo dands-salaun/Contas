@@ -77,7 +77,7 @@ Durante o desenvolvimento, algumas decisões centrais foram tomadas para prioriz
 * **Evolução Anual (12 Meses):** Histórico de barras verticais comparando receitas e despesas de Janeiro a Dezembro.
 * **Navegação Independente:** Mudar de mês dentro do gráfico não altera o mês selecionado no Dashboard principal.
 
-### 6. ☁️ Autenticação Google, Sincronização Firebase & Backups
+### 6. ☁️ Autenticação Google, Sincronização Firebase & Backups *(Migração Concluída e Homologada)*
 * **Login opcional com Google:** Sem login (inclusive via `file:///`), a aplicação opera 100% localmente. Com login Google via **GitHub Pages** ou `localhost`, os dados são sincronizados em `/users/{uid}/financas` no **Firebase Realtime Database**, isolados por usuário pelas Security Rules (`database.rules.json`).
 * **Sincronização automática e manual:** *Auto-save* com debounce de 3 segundos, consulta leve de `lastUpdated` para economizar tráfego, botões manuais (*Enviar para a Nuvem* e *Restaurar da Nuvem*) e funcionamento offline com ressincronização automática ao reconectar.
 * **Proteção contra conflitos e perda de dados:** Uso de `ETag` / `If-Match` (`HTTP 412`), confirmação explícita em conflitos entre dispositivos e bloqueio contra sobrescrita acidental por perfil local vazio.
