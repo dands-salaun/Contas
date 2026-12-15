@@ -19,7 +19,8 @@ const SCOPED_KEY_SUFFIX = {
   CATEGORIES: 'categorias',
   TRANSACTIONS: 'lancamentos',
   TAGS: 'tags',
-  LAST_UPDATED: 'last_updated'
+  LAST_UPDATED: 'last_updated',
+  EMPTY_INTENT: 'empty_intent'
 };
 
 export function normalizeScopeUid(uid) {
@@ -102,12 +103,76 @@ export function clearActiveScopeStorage() {
     getScopedStorageKey('CATEGORIES'),
     getScopedStorageKey('TRANSACTIONS'),
     getScopedStorageKey('TAGS'),
-    getScopedStorageKey('LAST_UPDATED')
+    getScopedStorageKey('LAST_UPDATED'),
+    getScopedStorageKey('EMPTY_INTENT')
   ];
   keys.forEach((key) => {
     try { localStorage.removeItem(key); } catch (e) {}
     try { sessionStorage.removeItem(key); } catch (e) {}
   });
+}
+
+export function loadEmptyIntent() {
+  const key = getScopedStorageKey('EMPTY_INTENT');
+  const data = StorageEngine.get(key);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return null;
+  }
+  if (data.intentional !== true || data.scope !== getStorageScope()) {
+    return null;
+  }
+  return {
+    intentional: true,
+    pendingSync: Boolean(data.pendingSync),
+    logoutAfterSync: Boolean(data.logoutAfterSync),
+    scope: data.scope,
+    source: typeof data.source === 'string' ? data.source : 'manual_delete',
+    createdAt: Number(data.createdAt) || 0,
+    syncedAt: Number(data.syncedAt) || 0
+  };
+}
+
+export function hasPendingIntentionalEmpty() {
+  const intent = loadEmptyIntent();
+  return Boolean(intent && intent.intentional === true && intent.pendingSync === true);
+}
+
+export function markIntentionalEmptyState(source = 'manual_delete', customTs = Date.now(), options = {}) {
+  if (!canWriteToCurrentScope()) return false;
+  const ts = Number(customTs) || Date.now();
+  const logoutAfterSync = Boolean(options && options.logoutAfterSync === true);
+  return StorageEngine.set(getScopedStorageKey('EMPTY_INTENT'), {
+    intentional: true,
+    pendingSync: true,
+    logoutAfterSync,
+    scope: getStorageScope(),
+    source: String(source || 'manual_delete'),
+    createdAt: ts,
+    syncedAt: 0
+  });
+}
+
+export function markIntentionalEmptySynced(syncedTs = Date.now()) {
+  if (!canWriteToCurrentScope()) return false;
+  const current = loadEmptyIntent();
+  const ts = Number(syncedTs) || Date.now();
+  return StorageEngine.set(getScopedStorageKey('EMPTY_INTENT'), {
+    intentional: true,
+    pendingSync: false,
+    logoutAfterSync: false,
+    scope: getStorageScope(),
+    source: current ? current.source : 'manual_delete',
+    createdAt: current && current.createdAt ? current.createdAt : ts,
+    syncedAt: ts
+  });
+}
+
+export function clearIntentionalEmptyState() {
+  if (!canWriteToCurrentScope()) return false;
+  const key = getScopedStorageKey('EMPTY_INTENT');
+  try { localStorage.removeItem(key); } catch (e) {}
+  try { sessionStorage.removeItem(key); } catch (e) {}
+  return true;
 }
 
 export function persistActiveScopeSnapshot(stateObj) {
@@ -233,9 +298,14 @@ export function updateLastUpdatedUI(customTs) {
   }
 }
 
-export function touchLastUpdated(ts = Date.now()) {
+export function touchLastUpdated(ts) {
   if (!canWriteToCurrentScope()) return 0;
-  const numTs = Number(ts) || Date.now();
+  const prevTs = (typeof window !== 'undefined' && window.Financas?.AppState)
+    ? (Number(window.Financas.AppState.lastUpdated) || 0)
+    : 0;
+  const numTs = ts === undefined
+    ? Math.max(Date.now(), prevTs + 1)
+    : (Number(ts) || Date.now());
   if (typeof window !== 'undefined' && window.Financas?.AppState) {
     window.Financas.AppState.lastUpdated = numTs;
   }
@@ -254,6 +324,9 @@ export function loadCategories() {
 
 export function saveCategories(categories, skipTouch = false) {
   if (!canWriteToCurrentScope()) return false;
+  if (Array.isArray(categories) && categories.length > 0) {
+    clearIntentionalEmptyState();
+  }
   const saved = StorageEngine.set(getScopedStorageKey('CATEGORIES'), categories);
   if (!skipTouch) {
     touchLastUpdated();
@@ -275,6 +348,9 @@ export function loadTransactions() {
 
 export function saveTransactions(transactions, skipTouch = false) {
   if (!canWriteToCurrentScope()) return false;
+  if (Array.isArray(transactions) && transactions.length > 0) {
+    clearIntentionalEmptyState();
+  }
   const saved = StorageEngine.set(getScopedStorageKey('TRANSACTIONS'), transactions);
   if (!skipTouch) {
     touchLastUpdated();
@@ -297,6 +373,9 @@ export function loadTags() {
 export function saveTags(tags, skipTouch = false) {
   if (!canWriteToCurrentScope()) return false;
   const list = Array.isArray(tags) ? tags.map(t => String(t).trim()).filter(Boolean) : [];
+  if (list.length > 0) {
+    clearIntentionalEmptyState();
+  }
   const saved = StorageEngine.set(getScopedStorageKey('TAGS'), list);
   if (!skipTouch) {
     touchLastUpdated();

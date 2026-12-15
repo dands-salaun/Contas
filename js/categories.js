@@ -7,10 +7,26 @@
 import { DOM } from './dom.js';
 import { AppState } from './state.js';
 import { CATEGORY_TYPES, STORAGE_KEYS } from './constants.js';
-import { normalizeCategoryType, normalizeCategory, normalizeTransaction } from './normalization.js';
-import { saveCategories, saveTransactions, saveTags, touchLastUpdated, clearActiveScopeStorage, updateLastUpdatedUI } from './storage.js';
+import { normalizeCategoryType, normalizeCategory, normalizeTransaction, validateStateAgainstCloudRules } from './normalization.js';
+import {
+  saveCategories,
+  saveTransactions,
+  saveTags,
+  touchLastUpdated,
+  clearActiveScopeStorage,
+  updateLastUpdatedUI,
+  getActiveScopeUid,
+  markIntentionalEmptyState
+} from './storage.js';
 import { showToast, escapeHTML, setCloudStatus } from './utils.js';
-import { triggerCloudSync } from './cloud.js';
+import {
+  triggerCloudSync,
+  getCurrentAuthUser,
+  getCachedRemoteLastUpdated,
+  debouncedAutoCloudSync,
+  executeAutoCloudSync,
+  renderCloudAuthUI
+} from './cloud.js';
 import { rebuildSidebar } from './sidebar.js';
 import { renderDashboard } from './dashboard.js';
 import { navigateTo } from './router.js';
@@ -261,8 +277,8 @@ export function deleteCategory(id) {
     return;
   }
 
+  const hadDataBefore = AppState.categories.length > 0 || AppState.transactions.length > 0 || AppState.tags.length > 0;
   AppState.categories = AppState.categories.filter(c => c.id !== id);
-  saveCategories(AppState.categories);
 
   if (isDeletingRepasse) {
     AppState.transactions = AppState.transactions
@@ -291,8 +307,19 @@ export function deleteCategory(id) {
     cancelEditingCategory();
   }
 
-  saveTransactions(AppState.transactions);
-  triggerCloudSync();
+  const isNowCompletelyEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0 && AppState.tags.length === 0;
+  if (hadDataBefore && isNowCompletelyEmpty) {
+    const emptyTs = Math.max(Date.now(), (Number(AppState.lastUpdated) || 0) + 1, getCachedRemoteLastUpdated() + 1);
+    saveCategories(AppState.categories, true);
+    saveTransactions(AppState.transactions, true);
+    touchLastUpdated(emptyTs);
+    markIntentionalEmptyState('delete_last_category', emptyTs);
+    triggerCloudSync();
+  } else {
+    saveCategories(AppState.categories);
+    saveTransactions(AppState.transactions);
+    triggerCloudSync();
+  }
 
   if (AppState.currentRoute === 'category') {
     if (AppState.activeCategoryId === id) {
@@ -404,32 +431,87 @@ export function importBackup(e) {
   reader.onload = function(event) {
     try {
       const parsed = JSON.parse(event.target.result);
-      const incomingCats = parsed.categorias || parsed.categories || [];
-      const incomingTrans = parsed.lancamentos || parsed.transactions || [];
-      const incomingTags = parsed.tags || parsed.finance_tags || [];
-
-      if (!Array.isArray(incomingCats)) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         showToast('Arquivo de backup inválido.', 'error');
         return;
       }
 
-      AppState.categories = incomingCats.map((c, i) => normalizeCategory(c, i));
-      AppState.transactions = incomingTrans.map((t, i) => normalizeTransaction(t, i));
-      if (Array.isArray(incomingTags) && incomingTags.length > 0) {
-        AppState.tags = incomingTags.map(t => String(t).trim()).filter(Boolean);
+      const rawCats = parsed.categorias !== undefined ? parsed.categorias : (parsed.categories !== undefined ? parsed.categories : []);
+      const rawTrans = parsed.lancamentos !== undefined ? parsed.lancamentos : (parsed.transactions !== undefined ? parsed.transactions : []);
+      const hasExplicitTags = parsed.tags !== undefined || parsed.finance_tags !== undefined;
+      const rawTags = parsed.tags !== undefined ? parsed.tags : (parsed.finance_tags !== undefined ? parsed.finance_tags : []);
+
+      if (!Array.isArray(rawCats) || !Array.isArray(rawTrans) || !Array.isArray(rawTags)) {
+        showToast('Arquivo de backup inválido: categorias, lançamentos e tags devem ser listas.', 'error');
+        return;
+      }
+
+      for (let i = 0; i < rawCats.length; i++) {
+        if (rawCats[i] === null || rawCats[i] === undefined || (typeof rawCats[i] !== 'object' && typeof rawCats[i] !== 'string') || Array.isArray(rawCats[i])) {
+          showToast(`Falha na importação: categoria na posição #${i + 1} possui formato inválido.`, 'error');
+          return;
+        }
+      }
+      for (let i = 0; i < rawTrans.length; i++) {
+        if (!rawTrans[i] || typeof rawTrans[i] !== 'object' || Array.isArray(rawTrans[i])) {
+          showToast(`Falha na importação: lançamento na posição #${i + 1} possui formato inválido.`, 'error');
+          return;
+        }
+      }
+      for (let i = 0; i < rawTags.length; i++) {
+        if (typeof rawTags[i] !== 'string' || rawTags[i].trim().length === 0 || rawTags[i].trim().length > 200) {
+          showToast(`Falha na importação: classificação na posição #${i + 1} é vazia, inválida ou excede 200 caracteres.`, 'error');
+          return;
+        }
+      }
+
+      const normalizedCats = rawCats.map((c, i) => normalizeCategory(c, i));
+      const catNameById = new Map();
+      normalizedCats.forEach(c => {
+        if (c.id && c.name) catNameById.set(c.id, c.name);
+      });
+
+      const normalizedTrans = rawTrans.map((t, i) => {
+        const norm = normalizeTransaction(t, i);
+        if (!norm.categoryName && norm.categoryId && catNameById.has(norm.categoryId)) {
+          norm.categoryName = catNameById.get(norm.categoryId);
+        }
+        return norm;
+      });
+      const normalizedTags = rawTags.map(t => t.trim());
+      const tagsToValidate = hasExplicitTags ? normalizedTags : AppState.tags;
+
+      const validation = validateStateAgainstCloudRules({
+        categories: normalizedCats,
+        transactions: normalizedTrans,
+        tags: tagsToValidate
+      });
+
+      if (!validation.valid) {
+        showToast(`Falha na importação: ${validation.reason}`, 'error');
+        return;
+      }
+
+      AppState.categories = normalizedCats;
+      AppState.transactions = normalizedTrans;
+      if (hasExplicitTags) {
+        AppState.tags = normalizedTags;
         saveTags(AppState.tags, true);
         if (typeof window !== 'undefined' && typeof window.Financas?.renderTagSelectOptions === 'function') {
           window.Financas.renderTagSelectOptions();
         }
       }
 
-      const nowTs = touchLastUpdated(Date.now());
+      const nowTs = touchLastUpdated(Math.max(Date.now(), (Number(AppState.lastUpdated) || 0) + 1, getCachedRemoteLastUpdated() + 1));
       saveCategories(AppState.categories, true);
       saveTransactions(AppState.transactions, true);
-      if (Array.isArray(incomingTags) && incomingTags.length > 0) {
+      if (hasExplicitTags) {
         saveTags(AppState.tags, true);
       }
       touchLastUpdated(nowTs);
+      if (AppState.categories.length === 0 && AppState.transactions.length === 0 && AppState.tags.length === 0) {
+        markIntentionalEmptyState('import_empty_backup', nowTs);
+      }
       triggerCloudSync();
 
       rebuildSidebar();
@@ -448,36 +530,87 @@ export function importBackup(e) {
 }
 
 export function clearAllLocalData(options = {}) {
-  const skipReload = options && options.skipReload === true;
-  const userInput = window.prompt(
-    "Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais do perfil ativo, digite a palavra APAGAR:"
-  );
+  const skipReload = Boolean(options && options.skipReload === true);
+  const authUser = typeof getCurrentAuthUser === 'function' ? getCurrentAuthUser() : null;
+  const activeUid = typeof getActiveScopeUid === 'function' ? getActiveScopeUid() : null;
+  const isAuthenticatedScope = Boolean(authUser && activeUid && authUser.uid === activeUid);
 
-  if (userInput && userInput.trim().toUpperCase() === "APAGAR") {
+  const promptMessage = isAuthenticatedScope
+    ? `Esta ação é irreversível e apagará TODOS os dados da conta conectada (${authUser.email || authUser.uid}) neste navegador E na nuvem (Firebase). Após confirmar a exclusão na nuvem, sua sessão Google neste aplicativo também será encerrada e você retornará ao modo local.\n\nPara confirmar a exclusão integral, digite a palavra APAGAR:`
+    : 'Esta ação é irreversível. Para confirmar a exclusão de TODOS os dados locais do perfil ativo, digite a palavra APAGAR:';
+
+  const userInput = window.prompt(promptMessage);
+
+  if (userInput && userInput.trim().toUpperCase() === 'APAGAR') {
     isResettingData = true;
+    const prevTs = Math.max(Number(AppState.lastUpdated) || 0, getCachedRemoteLastUpdated());
+
+    if (debouncedAutoCloudSync && typeof debouncedAutoCloudSync.cancel === 'function') {
+      debouncedAutoCloudSync.cancel();
+    }
 
     clearActiveScopeStorage();
 
     AppState.categories = [];
     AppState.transactions = [];
     AppState.tags = [];
-    AppState.lastUpdated = 0;
 
-    updateLastUpdatedUI(0);
+    const isTestEnv = (typeof window !== 'undefined') && (Boolean(window.__TEST_RUNNER__) || Boolean(window.__FINANCAS_TEST_ENV__));
+
+    if (!isAuthenticatedScope) {
+      AppState.lastUpdated = 0;
+      updateLastUpdatedUI(0);
+      rebuildSidebar();
+      renderCategoryTable();
+      renderDashboard();
+
+      showToast('Dados locais do perfil ativo apagados com sucesso. O sistema será reiniciado.', 'success');
+
+      if (!skipReload && !isTestEnv && typeof window !== 'undefined' && window.location) {
+        setTimeout(() => window.location.reload(), 1200);
+      } else {
+        isResettingData = false;
+      }
+      return { status: 'cleared_local' };
+    }
+
+    // Escopo autenticado: registra exclusão intencional persistida (com logout pós-sucesso) e sincroniza imediatamente com o Firebase
+    const wipeTs = Math.max(Date.now(), prevTs + 1);
+    saveCategories([], true);
+    saveTransactions([], true);
+    saveTags([], true);
+    touchLastUpdated(wipeTs);
+    markIntentionalEmptyState('danger_zone', wipeTs, { logoutAfterSync: true });
+
     rebuildSidebar();
     renderCategoryTable();
     renderDashboard();
-
-    showToast('Dados locais do perfil ativo apagados com sucesso. O sistema será reiniciado.', 'success');
-
-    const isTestEnv = (typeof window !== 'undefined') && (Boolean(window.__TEST_RUNNER__) || Boolean(window.__FINANCAS_TEST_ENV__));
-    if (!skipReload && !isTestEnv && typeof window !== 'undefined' && window.location) {
-      setTimeout(() => window.location.reload(), 1200);
-    } else {
-      isResettingData = false;
+    if (typeof renderCloudAuthUI === 'function') {
+      renderCloudAuthUI();
     }
+
+    return executeAutoCloudSync().then((syncRes) => {
+      const loggedOut = Boolean(syncRes && syncRes.loggedOut === true);
+      if (!loggedOut) {
+        if (syncRes && syncRes.status === 'offline') {
+          showToast('Dados apagados neste navegador. A exclusão na nuvem e o encerramento da sessão ficaram pendentes até a reconexão.', 'info');
+        } else if (syncRes && (syncRes.status === 'synced' || syncRes.status === 'already_equal')) {
+          showToast('Todos os dados locais e na nuvem da conta conectada foram apagados com sucesso.', 'success');
+        } else {
+          showToast('Dados locais apagados. A sessão foi preservada porque a exclusão na nuvem não pôde ser confirmada.', 'info');
+        }
+      }
+
+      isResettingData = false;
+      return {
+        status: 'cleared_authenticated',
+        cloudStatus: syncRes ? syncRes.status : 'unknown',
+        loggedOut
+      };
+    });
   } else {
     showToast('Ação cancelada. Seus dados estão seguros.', 'info');
+    return { status: 'cancelled' };
   }
 }
 

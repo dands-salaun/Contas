@@ -33,8 +33,8 @@ Durante o desenvolvimento, algumas decisões centrais foram tomadas para prioriz
    * **Motivo:** Evita projeções infinitas descontroladas no armazenamento local, permitindo revisar contratos e valores a cada virada de ano.
 
 5. **Privacidade e Sincronização Opcional na Nuvem:**
-   * Os dados residem primariamente no `localStorage` do seu navegador.
-   * Há integração opcional com a nuvem via API do **JSONBin.io**, com salvamento em segundo plano (*auto-save*), envio forçado ao sair da página e travas de segurança contra sobrescrita acidental.
+   * Os dados residem primariamente no `localStorage` do navegador, com isolamento estrito entre o **Modo Local (sem login)** e cada **conta Google conectada** (por `UID`).
+   * Há integração opcional com **Firebase Authentication (Google)** e **Firebase Realtime Database (API REST)**, com salvamento automático (*auto-save* com debounce), verificação leve por `lastUpdated`, controle de concorrência otimista via `ETag` / `If-Match` e travas de segurança contra sobrescrita acidental.
 
 ---
 
@@ -77,11 +77,11 @@ Durante o desenvolvimento, algumas decisões centrais foram tomadas para prioriz
 * **Evolução Anual (12 Meses):** Histórico de barras verticais comparando receitas e despesas de Janeiro a Dezembro.
 * **Navegação Independente:** Mudar de mês dentro do gráfico não altera o mês selecionado no Dashboard principal.
 
-### 6. ☁️ Sincronização em Nuvem (JSONBin.io) & Backups
-* Sincronização remota automática com debounce e envio imediato ao trocar de aba ou fechar a janela.
-* Proteção inteligente: antes de atualizar da nuvem ao retornar o foco, o sistema pergunta ao usuário se deseja restaurar a versão remota, evitando perdas locais.
-* Exportação e Importação de arquivo JSON completo com validação e reconstrução de integridade.
-* Botão de emergência na Zona de Perigo para exclusão total dos dados locais mediante confirmação por digitação (`APAGAR`).
+### 6. ☁️ Autenticação Google, Sincronização Firebase & Backups
+* **Login opcional com Google:** Sem login (inclusive via `file:///`), a aplicação opera 100% localmente. Com login Google via **GitHub Pages** ou `localhost`, os dados são sincronizados em `/users/{uid}/financas` no **Firebase Realtime Database**, isolados por usuário pelas Security Rules (`database.rules.json`).
+* **Sincronização automática e manual:** *Auto-save* com debounce de 3 segundos, consulta leve de `lastUpdated` para economizar tráfego, botões manuais (*Enviar para a Nuvem* e *Restaurar da Nuvem*) e funcionamento offline com ressincronização automática ao reconectar.
+* **Proteção contra conflitos e perda de dados:** Uso de `ETag` / `If-Match` (`HTTP 412`), confirmação explícita em conflitos entre dispositivos e bloqueio contra sobrescrita acidental por perfil local vazio.
+* **Backups JSON e Zona de Perigo:** Exportação e importação de arquivo JSON completo com validação contra as regras da nuvem. Na Zona de Perigo (`APAGAR`), no modo sem login apaga apenas os dados locais; quando autenticado, apaga os dados locais e na nuvem mediante confirmação explícita e encerra a sessão no aplicativo ao concluir.
 
 ---
 
@@ -94,16 +94,17 @@ Durante o desenvolvimento, algumas decisões centrais foram tomadas para prioriz
 ├── app.js                  # Bundle consolidado gerado automaticamente
 ├── app.test.js             # Suíte completa de testes unitários isolados
 ├── test-runner.html        # Interface gráfica para execução e visualização de testes
+├── database.rules.json     # Regras de segurança do Firebase Realtime Database
 │
 └── js/                     # Módulos desacoplados de desenvolvimento
-    ├── constants.js        # Constantes, tipos de categoria e nomes de meses
+    ├── constants.js        # Constantes, config pública do Firebase, tipos e meses
     ├── dom.js              # Cache centralizado e seletores resilientes do DOM
-    ├── normalization.js    # Normalizadores de categorias e transações
-    ├── storage.js          # Motor de armazenamento seguro (localStorage / sessionStorage)
+    ├── normalization.js    # Normalizadores e validador compatível com as regras
+    ├── storage.js          # Armazenamento isolado por escopo (local / UID)
     ├── state.js            # Estado global reativo da aplicação (AppState)
     ├── utils.js            # Formatação monetária (BRL), debounce e toasts
     ├── calculations.js     # Regras de negócio puras (parcelamentos, cascatas, totais)
-    ├── cloud.js            # Integração REST com JSONBin.io e auto-save
+    ├── cloud.js            # Firebase Auth (Google) + REST RTDB (ETag / If-Match)
     ├── router.js           # Roteador SPA (Dashboard, Categorias, Configurações)
     ├── sidebar.js          # Sidebar dinâmica e contadores por grupo
     ├── dashboard.js        # Renderização das tabelas de planilha e drawer de filtros
@@ -118,8 +119,8 @@ Durante o desenvolvimento, algumas decisões centrais foram tomadas para prioriz
 
 Como o projeto foi projetado para máxima portabilidade no Windows e navegadores modernos:
 
-### 1. Abrir Diretamente no Navegador
-Basta dar um **duplo clique no arquivo `index.html`** ou arrastá-lo para dentro do navegador (Chrome, Edge, Firefox, etc.). Ele funciona direto via `file:///`.
+### 1. Abrir Diretamente no Navegador (Modo Local)
+Basta dar um **duplo clique no arquivo `index.html`** ou arrastá-lo para dentro do navegador (Chrome, Edge, Firefox, etc.). Ele funciona direto via `file:///` no modo local sem login. Para utilizar o login Google e a sincronização na nuvem, acesse via `http://localhost` ou **GitHub Pages** (`https://`).
 
 ### 2. Compilar Alterações nos Módulos (`js/`)
 Se fizer alterações nos arquivos individuais da pasta `js/`, execute o script bundler em Python para atualizar o `app.js`:

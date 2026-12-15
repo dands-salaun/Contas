@@ -8,10 +8,10 @@ import { DOM } from './dom.js';
 import { AppState } from './state.js';
 import { CATEGORY_TYPES, MONTH_NAMES } from './constants.js';
 import { normalizeCategoryType } from './normalization.js';
-import { saveTransactions, saveTags } from './storage.js';
+import { saveTransactions, saveTags, touchLastUpdated, markIntentionalEmptyState } from './storage.js';
 import { escapeHTML, formatCurrency, parseCurrencyToFloat, showToast } from './utils.js';
 import { generateTransactionsMultiYear, createExpenseWithRepasseMirror, deleteTransactionCascade, updateTransactionCascade } from './calculations.js';
-import { triggerCloudSync } from './cloud.js';
+import { triggerCloudSync, getCachedRemoteLastUpdated } from './cloud.js';
 import { renderDashboard } from './dashboard.js';
 
 export function changeYear(delta) {
@@ -471,6 +471,7 @@ export function deleteTransaction(id) {
     );
   }
 
+  const hadDataBefore = AppState.categories.length > 0 || AppState.transactions.length > 0 || AppState.tags.length > 0;
   const result = deleteTransactionCascade(AppState.transactions, id, deleteSubsequent);
   AppState.transactions = result.transactions;
   showToast(deleteSubsequent ? "Lançamento e ocorrências seguintes excluídos com sucesso." : "Apenas o lançamento deste mês foi excluído.");
@@ -479,8 +480,17 @@ export function deleteTransaction(id) {
     cancelEditingTransaction();
   }
 
-  saveTransactions(AppState.transactions);
-  triggerCloudSync();
+  const isNowCompletelyEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0 && AppState.tags.length === 0;
+  if (hadDataBefore && isNowCompletelyEmpty) {
+    const emptyTs = Math.max(Date.now(), (Number(AppState.lastUpdated) || 0) + 1, getCachedRemoteLastUpdated() + 1);
+    saveTransactions(AppState.transactions, true);
+    touchLastUpdated(emptyTs);
+    markIntentionalEmptyState('delete_last_transaction', emptyTs);
+    triggerCloudSync();
+  } else {
+    saveTransactions(AppState.transactions);
+    triggerCloudSync();
+  }
   renderTransactionsTable();
   renderDashboard();
 }
@@ -723,8 +733,18 @@ export function deleteTagFromModal(tagName) {
   const confirmed = window.confirm(`Deseja remover a classificação "${tagName}" da lista de opções?\n\nLançamentos já criados com esta classificação manterão a tag intacta.`);
   if (!confirmed) return;
 
+  const hadDataBefore = AppState.categories.length > 0 || AppState.transactions.length > 0 || AppState.tags.length > 0;
   AppState.tags = AppState.tags.filter(t => t.toLowerCase() !== tagName.toLowerCase());
-  saveTags(AppState.tags);
+  const isNowCompletelyEmpty = AppState.categories.length === 0 && AppState.transactions.length === 0 && AppState.tags.length === 0;
+  if (hadDataBefore && isNowCompletelyEmpty) {
+    const emptyTs = Math.max(Date.now(), (Number(AppState.lastUpdated) || 0) + 1, getCachedRemoteLastUpdated() + 1);
+    saveTags(AppState.tags, true);
+    touchLastUpdated(emptyTs);
+    markIntentionalEmptyState('delete_last_tag', emptyTs);
+    triggerCloudSync();
+  } else {
+    saveTags(AppState.tags);
+  }
 
   if (DOM.itemTag && DOM.itemTag.value.toLowerCase() === tagName.toLowerCase()) {
     DOM.itemTag.value = '';

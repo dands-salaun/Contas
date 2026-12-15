@@ -31,6 +31,7 @@ export const STORAGE_KEYS = {
   TRANSACTIONS: 'financas_local_lancamentos',
   TAGS: 'financas_local_tags',
   LAST_UPDATED: 'financas_local_last_updated',
+  EMPTY_INTENT: 'financas_local_empty_intent',
   ACTIVE_AUTH_UID: 'financas_active_auth_uid'
 };
 

@@ -2592,8 +2592,17 @@
   // ---------------------------------------------------------------------------
   describe('10. Etapa 1 — Firebase Auth, Isolamento Local por UID & Bloqueio JSONBin', () => {
 
+    function wrapMockUser(u) {
+      if (!u) return null;
+      if (typeof u.getIdToken === 'function') return u;
+      return {
+        ...u,
+        getIdToken: async (forceRefresh) => `mock_jwt_${u.uid}_${forceRefresh ? 'refreshed' : 'cached'}`
+      };
+    }
+
     function createMockFirebaseSdk(initialUser = null) {
-      let activeUser = initialUser;
+      let activeUser = wrapMockUser(initialUser);
       let observer = null;
       let nextPopupUser = null;
       let nextPopupError = null;
@@ -2628,7 +2637,7 @@
             nextPopupError = null;
             throw err;
           }
-          activeUser = nextPopupUser;
+          activeUser = wrapMockUser(nextPopupUser);
           if (observer) observer(activeUser);
           return { user: activeUser };
         },
@@ -2640,11 +2649,11 @@
 
       return {
         loader: async () => ({ appMod, authMod }),
-        setNextPopupUser(u) { nextPopupUser = u; },
+        setNextPopupUser(u) { nextPopupUser = wrapMockUser(u); },
         setNextPopupError(e) { nextPopupError = e; },
         triggerExternalAuthChange(u) {
-          activeUser = u;
-          if (observer) observer(u);
+          activeUser = wrapMockUser(u);
+          if (observer) observer(activeUser);
         }
       };
     }
@@ -2836,16 +2845,19 @@
       expect(loadCategories()[0].name).toBe('Supermercado Offline');
     });
 
-    it('10.6 Ausência total de sincronizações pelo JSONBin (ou rede remota na Etapa 1)', async () => {
-      // Mesmo com credenciais legadas presentes no localStorage, zero requisições fetch podem ocorrer
+    it('10.6 Ausência total de sincronizações pelo JSONBin e bloqueio de rede no modo sem login', async () => {
+      // Mesmo com credenciais legadas presentes no localStorage, zero requisições fetch ocorrem sem login e nenhuma vai ao JSONBin
       localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_KEY, 'master_key_legada_nao_usar');
       localStorage.setItem(LEGACY_STORAGE_KEYS.JSONBIN_BIN_ID, 'bin_id_legado_nao_usar');
 
       const originalFetch = global.fetch;
       let fetchCalls = 0;
-      global.fetch = async () => {
+      global.fetch = async (url) => {
         fetchCalls += 1;
-        throw new Error('Nenhuma chamada fetch remota deveria ocorrer na Etapa 1!');
+        if (String(url).includes('jsonbin.io')) {
+          throw new Error('Chamada proibida ao JSONBin detectada!');
+        }
+        throw new Error('Nenhuma chamada fetch remota deveria ocorrer sem login!');
       };
 
       try {
@@ -2857,11 +2869,881 @@
         const toRes = await syncToCloud();
         const fromRes = await syncFromCloud();
 
-        expect(toRes.status).toBe('stage1_sync_unavailable');
-        expect(fromRes.status).toBe('stage1_sync_unavailable');
+        expect(toRes.status).toBe('unauthenticated');
+        expect(fromRes.status).toBe('unauthenticated');
         expect(fetchCalls).toBe(0);
       } finally {
         global.fetch = originalFetch;
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // ÁREA 11: ETAPA 3 — SINCRONIZAÇÃO REST FIREBASE RTDB, ETAG/IF-MATCH & CONFLITOS
+  // ---------------------------------------------------------------------------
+  describe('11. Etapa 3 — Sincronização REST Firebase RTDB, ETag/If-Match, Conflitos 412 & Otimização', () => {
+
+    function makeHeaders(mapObj = {}) {
+      const lower = {};
+      Object.keys(mapObj).forEach((k) => { lower[k.toLowerCase()] = mapObj[k]; });
+      return {
+        get(name) {
+          const v = lower[String(name || '').toLowerCase()];
+          return v !== undefined ? v : null;
+        }
+      };
+    }
+
+    function createRtdbMockAuth(uid = 'uid_sync_user', customGetToken = null) {
+      let activeUser = uid ? {
+        uid,
+        displayName: 'Usuária Teste Sync',
+        email: 'sync@example.com',
+        getIdToken: customGetToken || (async (force) => `tok_${uid}_${force ? 'fresh' : 'std'}`)
+      } : null;
+      let observer = null;
+
+      return {
+        loader: async () => ({
+          appMod: {
+            getApps: () => [],
+            getApp: () => ({ name: '[DEFAULT]' }),
+            initializeApp: () => ({ name: '[DEFAULT]' })
+          },
+          authMod: {
+            browserLocalPersistence: { type: 'LOCAL' },
+            getAuth: () => ({ get currentUser() { return activeUser; } }),
+            setPersistence: async () => {},
+            GoogleAuthProvider: class { setCustomParameters() {} },
+            onAuthStateChanged: (_a, cb) => {
+              observer = cb;
+              Promise.resolve().then(() => { if (observer) observer(activeUser); });
+              return () => { observer = null; };
+            },
+            signInWithPopup: async () => ({ user: activeUser }),
+            signOut: async () => {
+              activeUser = null;
+              if (observer) observer(null);
+            }
+          }
+        }),
+        switchUser(newUid) {
+          activeUser = newUid ? {
+            uid: newUid,
+            displayName: `User ${newUid}`,
+            email: `${newUid}@example.com`,
+            getIdToken: async () => `tok_${newUid}`
+          } : null;
+          if (observer) observer(activeUser);
+        }
+      };
+    }
+
+    let originalFetchRef = null;
+    let originalConfirmRef = null;
+
+    beforeEach(() => {
+      MockEnvironment.setup();
+      if (StorageEngine && typeof StorageEngine.init === 'function') {
+        StorageEngine.init();
+      }
+      originalFetchRef = global.fetch;
+      originalConfirmRef = global.confirm;
+      resetFirebaseAuthForTests();
+      setProtocolForTests('https:');
+      Financas.AppState.categories = [];
+      Financas.AppState.transactions = [];
+      Financas.AppState.tags = [];
+      Financas.AppState.lastUpdated = 0;
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetchRef;
+      global.confirm = originalConfirmRef;
+      resetFirebaseAuthForTests();
+      MockEnvironment.teardown();
+      if (StorageEngine && typeof StorageEngine.init === 'function') {
+        StorageEngine.init();
+      }
+    });
+
+    it('11.1 Primeiro login com banco vazio (null): envia PUT condicional com if-match=null_etag, sem print=silent e trata HTTP 200', async () => {
+      const calls = [];
+      global.fetch = async (url, opts = {}) => {
+        const strUrl = String(url);
+        const hdrs = opts.headers || {};
+        calls.push({ url: strUrl, method: opts.method || 'GET', headers: hdrs, body: opts.body });
+        if (strUrl.includes('/lastUpdated.json')) {
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => null };
+        }
+        if ((opts.method || 'GET') === 'GET') {
+          return { ok: true, status: 200, headers: makeHeaders({ ETag: 'null_etag' }), json: async () => null };
+        }
+        if (opts.method === 'PUT') {
+          // Replica a restrição real do servidor Firebase RTDB: proibido combinar print=silent/shallow com if-match
+          const hasConditional = Boolean(hdrs['if-match'] || hdrs['If-Match'] || hdrs['if-none-match']);
+          if (hasConditional && (strUrl.includes('print=silent') || strUrl.includes('shallow='))) {
+            return {
+              ok: false,
+              status: 400,
+              headers: makeHeaders(),
+              json: async () => ({
+                error: "Mixing 'shallow', querying parameters or 'print=silent' and if-match or if-none-match requests is not supported"
+              })
+            };
+          }
+          const echoedPayload = JSON.parse(opts.body);
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => echoedPayload };
+        }
+        throw new Error('Rota inesperada');
+      };
+
+      const authMock = createRtdbMockAuth('uid_primeiro_login');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      // Aguarda o check inicial de startup concluir
+      await new Promise((r) => setTimeout(r, 20));
+
+      Financas.AppState.categories = [{ id: 'c_1', name: 'Salário Fictício', type: 'Receita' }];
+      Financas.AppState.transactions = [{
+        id: 't_1', groupId: null, linkedId: null, categoryId: 'c_1', categoryName: 'Salário Fictício',
+        categoryType: 'Receita', year: 2026, monthIndex: 3, description: 'Pagamento Abril',
+        installment: '-', value: 4500, isPaid: true, isRevenue: true, tag: ''
+      }];
+      saveCategories(Financas.AppState.categories, true);
+      saveTransactions(Financas.AppState.transactions, true);
+      Financas.touchLastUpdated(1750000000000);
+
+      const uploadRes = await executeAutoCloudSync();
+      expect(uploadRes.status).toBe('synced');
+
+      const putCall = calls.find((c) => c.method === 'PUT');
+      expect(Boolean(putCall)).toBe(true);
+      expect(putCall.url.includes('/users/uid_primeiro_login/financas.json')).toBe(true);
+      expect(putCall.url.includes('print=silent')).toBe(false);
+      expect(putCall.url.includes('shallow')).toBe(false);
+      expect(putCall.headers['if-match']).toBe('null_etag');
+      expect(putCall.headers['Content-Type']).toBe('application/json');
+      expect(putCall.headers['X-Firebase-ETag']).toBe(undefined);
+      expect(Object.keys(putCall.headers).sort()).toEqual(['Content-Type', 'if-match']);
+      const sentBody = JSON.parse(putCall.body);
+      expect(sentBody.categorias).toHaveLength(1);
+      expect(sentBody.lancamentos).toHaveLength(1);
+      expect(Financas.AppState.lastUpdated).toBe(sentBody.lastUpdated);
+    });
+
+    it('11.2 Novo dispositivo (local vazio + nuvem populada) e normalização de arrays omitidos e objetos indexados do RTDB', async () => {
+      const remoteRtdbPayload = {
+        lastUpdated: 1800000000000,
+        categorias: {
+          '0': { id: 'c_rtdb_1', name: 'Moradia Remota', type: 'Conta Fixa' }
+        },
+        lancamentos: {
+          '0': {
+            id: 'tx_rtdb_1',
+            categoryId: 'c_rtdb_1',
+            categoryName: 'Moradia Remota',
+            year: 2026,
+            monthIndex: 5,
+            description: 'Aluguel Junho',
+            installment: '-',
+            value: 1850.5,
+            isPaid: false
+            // groupId, linkedId, tag omitidos pelo RTDB como ocorre com nulls/vazios
+          }
+        }
+        // tags omitido pelo RTDB quando salvo como []
+      };
+
+      global.fetch = async (url) => {
+        if (String(url).includes('/lastUpdated.json')) {
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => 1800000000000 };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({ ETag: 'etag_remoto_1' }),
+          json: async () => remoteRtdbPayload
+        };
+      };
+
+      const authMock = createRtdbMockAuth('uid_novo_aparelho');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(Financas.AppState.categories).toHaveLength(1);
+      expect(Financas.AppState.categories[0].name).toBe('Moradia Remota');
+      expect(Financas.AppState.transactions).toHaveLength(1);
+      expect(Financas.AppState.transactions[0].groupId).toBe(null);
+      expect(Financas.AppState.transactions[0].linkedId).toBe(null);
+      expect(Financas.AppState.transactions[0].tag).toBe('');
+      expect(Financas.AppState.tags).toEqual([]);
+      expect(Financas.AppState.lastUpdated).toBe(1800000000000);
+    });
+
+    it('11.3 Proteção contra sobrescrita por perfil local vazio (auto-sync aborta e manual bloqueia quando nuvem tem dados)', async () => {
+      let putCount = 0;
+      global.fetch = async (url, opts = {}) => {
+        if (opts.method === 'PUT') {
+          putCount += 1;
+          return { ok: true, status: 204, headers: makeHeaders(), json: async () => null };
+        }
+        if (String(url).includes('/lastUpdated.json')) {
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => null };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({ ETag: 'etag_cheio' }),
+          json: async () => ({
+            lastUpdated: 1900000000000,
+            categorias: [{ id: 'c1', name: 'Dados Protegidos', type: 'Receita' }]
+          })
+        };
+      };
+
+      const authMock = createRtdbMockAuth('uid_protecao_vazio');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Força estado local vazio acidental (mesmo com lastUpdated alto, sem marcador explícito de exclusão intencional!)
+      Financas.AppState.categories = [];
+      Financas.AppState.transactions = [];
+      Financas.AppState.tags = [];
+      Financas.touchLastUpdated(2500000000000);
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(false);
+
+      const autoRes = await executeAutoCloudSync();
+      expect(autoRes.status).toBe('aborted_empty_local');
+
+      const manualRes = await syncToCloud();
+      expect(manualRes.status).toBe('blocked_empty_local');
+      expect(putCount).toBe(0);
+    });
+
+    it('11.4 Otimização de franquia: consulta apenas lastUpdated.json quando alinhado e evita PUT quando estados são iguais', async () => {
+      let fullGetCount = 0;
+      let tsGetCount = 0;
+      let putCount = 0;
+      const alignedTs = 1777777777000;
+
+      global.fetch = async (url, opts = {}) => {
+        if (opts.method === 'PUT') {
+          putCount += 1;
+          return { ok: true, status: 204, headers: makeHeaders(), json: async () => null };
+        }
+        if (String(url).includes('/lastUpdated.json')) {
+          tsGetCount += 1;
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => alignedTs };
+        }
+        fullGetCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: makeHeaders({ ETag: 'etag_igual' }),
+          json: async () => ({
+            lastUpdated: alignedTs + 500,
+            categorias: [{ id: 'c_opt', name: 'Otimizada', type: 'Conta Fixa' }],
+            lancamentos: [],
+            tags: []
+          })
+        };
+      };
+
+      // Pré-popula o escopo do usuário antes do login para simular retorno à aba / reload com dados já sincronizados
+      setStorageScope('uid_otimizado');
+      saveCategories([{ id: 'c_opt', name: 'Otimizada', type: 'Conta Fixa' }], true);
+      Financas.touchLastUpdated(alignedTs);
+      setStorageScope(null);
+
+      const authMock = createRtdbMockAuth('uid_otimizado');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Startup viu lastUpdated idêntico -> 0 downloads do JSON completo!
+      expect(tsGetCount >= 1).toBe(true);
+      expect(fullGetCount).toBe(0);
+
+      // Envio manual quando conteúdo remoto já é semanticamente idêntico -> evita PUT desnecessário
+      const manualEqualRes = await syncToCloud();
+      expect(manualEqualRes.status).toBe('already_equal');
+      expect(putCount).toBe(0);
+    });
+
+    it('11.5 Concorrência otimista ETag/If-Match: trata conflito HTTP 412 sem sobrescrever silenciosamente', async () => {
+      let putAttempts = 0;
+      global.fetch = async (url, opts = {}) => {
+        if (String(url).includes('/lastUpdated.json')) {
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => null };
+        }
+        if ((opts.method || 'GET') === 'GET') {
+          const currentEtag = putAttempts === 0 ? 'etag_antigo' : 'etag_atualizado_concorrente';
+          return {
+            ok: true,
+            status: 200,
+            headers: makeHeaders({ ETag: currentEtag }),
+            json: async () => ({
+              lastUpdated: 1000,
+              categorias: [{ id: 'c1', name: 'Remota', type: 'Conta Fixa' }]
+            })
+          };
+        }
+        if (opts.method === 'PUT') {
+          putAttempts += 1;
+          const strUrl = String(url);
+          const hdrs = opts.headers || {};
+          if ((hdrs['if-match'] || hdrs['If-Match']) && strUrl.includes('print=silent')) {
+            return {
+              ok: false,
+              status: 400,
+              headers: makeHeaders(),
+              json: async () => ({
+                error: "Mixing 'shallow', querying parameters or 'print=silent' and if-match or if-none-match requests is not supported"
+              })
+            };
+          }
+          expect(hdrs['X-Firebase-ETag']).toBe(undefined);
+          if (hdrs['if-match'] === 'etag_antigo' || hdrs['if-match'] === 'null_etag') {
+            return {
+              ok: false,
+              status: 412,
+              headers: makeHeaders({ ETag: 'etag_atualizado_concorrente' }),
+              json: async () => ({ lastUpdated: 9999 })
+            };
+          }
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => JSON.parse(opts.body) };
+        }
+        throw new Error('Método inesperado');
+      };
+
+      const authMock = createRtdbMockAuth('uid_conflito_412');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      Financas.AppState.categories = [{ id: 'c_loc', name: 'Edição Local Concorrente', type: 'Receita' }];
+      saveCategories(Financas.AppState.categories, true);
+      Financas.touchLastUpdated(5000);
+
+      // 1. Auto-sync recebe 412 -> NUNCA força sobrescrita silenciosa!
+      const autoConflict = await executeAutoCloudSync();
+      expect(autoConflict.status).toBe('conflict_412');
+      expect(getAuthStateSnapshot().syncHealth).toBe('conflict');
+      expect(Financas.AppState.categories[0].name).toBe('Edição Local Concorrente');
+
+      // 2. Manual sync com usuário recusando sobrescrita no confirm -> preserva nuvem
+      global.confirm = () => false;
+      putAttempts = 0;
+      const manualCancelled = await syncToCloud();
+      expect(manualCancelled.status).toBe('conflict_412_cancelled');
+
+      // 3. Manual sync com confirmação explícita do usuário -> renova ETag e grava com segurança
+      global.confirm = () => true;
+      putAttempts = 0;
+      const manualForced = await syncToCloud();
+      expect(manualForced.status).toBe('synced');
+    });
+
+    it('11.6 Renovação automática de token em HTTP 401 e preservação local em falha offline ou limite gratuito (429)', async () => {
+      let forceRefreshRequested = false;
+      const customGetToken = async (forceRefresh) => {
+        if (forceRefresh) {
+          forceRefreshRequested = true;
+          return 'token_renovado_valido';
+        }
+        return 'token_expirado';
+      };
+
+      global.fetch = async (url) => {
+        if (String(url).includes('auth=token_expirado')) {
+          return { ok: false, status: 401, headers: makeHeaders(), json: async () => ({ error: 'Auth token is expired' }) };
+        }
+        return { ok: true, status: 200, headers: makeHeaders({ ETag: 'null_etag' }), json: async () => null };
+      };
+
+      const authMock = createRtdbMockAuth('uid_token_401', customGetToken);
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const startupRes = await checkAndSyncCloudOnStartup({ force: true });
+      expect(forceRefreshRequested).toBe(true);
+      expect(startupRes.status).toBe('empty_synced');
+
+      // Simula limite do plano gratuito (HTTP 429) preservando dados locais
+      Financas.AppState.categories = [{ id: 'c_preserve', name: 'Dado Local Intacto', type: 'Receita' }];
+      saveCategories(Financas.AppState.categories, true);
+      global.fetch = async () => ({ ok: false, status: 429, headers: makeHeaders(), json: async () => ({}) });
+
+      const quotaRes = await syncToCloud();
+      expect(quotaRes.category).toBe('quota');
+      expect(Financas.AppState.categories[0].name).toBe('Dado Local Intacto');
+
+      // Simula queda total de internet preservando dados locais
+      global.fetch = async () => { throw new Error('Failed to fetch'); };
+      const offlineRes = await executeAutoCloudSync();
+      expect(offlineRes.status).toBe('offline');
+      expect(Financas.AppState.categories[0].name).toBe('Dado Local Intacto');
+    });
+
+    it('11.7 Troca de conta durante requisição pendente: aborta operação e impede aplicação em outra conta', async () => {
+      let resolveSlowFetch = null;
+      global.fetch = (url) => {
+        if (String(url).includes('/lastUpdated.json')) {
+          return Promise.resolve({ ok: true, status: 200, headers: makeHeaders(), json: async () => null });
+        }
+        return new Promise((resolve) => {
+          resolveSlowFetch = resolve;
+        });
+      };
+
+      const authMock = createRtdbMockAuth('uid_lento_A');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Inicia restauração manual na Conta A, mas troca para Conta B antes da resposta chegar
+      const pendingRestore = syncFromCloud();
+      await new Promise((r) => setTimeout(r, 10));
+
+      authMock.switchUser('uid_destino_B');
+      await new Promise((r) => setTimeout(r, 10));
+
+      if (resolveSlowFetch) {
+        resolveSlowFetch({
+          ok: true,
+          status: 200,
+          headers: makeHeaders({ ETag: 'etag_A' }),
+          json: async () => ({
+            lastUpdated: 9999999,
+            categorias: [{ id: 'c_secreta_A', name: 'Segredo Conta A', type: 'Receita' }]
+          })
+        });
+      }
+
+      const restoreRes = await pendingRestore;
+      expect(restoreRes.status === 'aborted' || restoreRes.status === 'aborted_context_change').toBe(true);
+      expect(getActiveScopeUid()).toBe('uid_destino_B');
+      // Conta B permanece 100% limpa, sem receber dados atrasados da Conta A
+      expect(Financas.AppState.categories).toEqual([]);
+      expect(localStorage.getItem(getScopedStorageKey('CATEGORIES', 'uid_destino_B'))).toBe(null);
+    });
+
+    it('11.8 Importação de backup incompatível com as regras não descarta nem trunca registros silenciosamente', async () => {
+      Financas.AppState.categories = [{ id: 'c_original', name: 'Categoria Original Preservada', type: 'Conta Fixa' }];
+      saveCategories(Financas.AppState.categories, true);
+
+      // Backup com descrição excedendo o limite das regras (2001 caracteres)
+      const invalidBackup = {
+        lastUpdated: 2000000,
+        categorias: [{ id: 'c_inv', name: 'Cartão', type: 'Cartão de Crédito' }],
+        lancamentos: [{
+          id: 't_inv',
+          categoryId: 'c_inv',
+          categoryName: 'Cartão',
+          year: 2026,
+          monthIndex: 0,
+          description: 'A'.repeat(2001),
+          value: 100,
+          isPaid: false
+        }],
+        tags: ['Valida']
+      };
+
+      const mockEvent = {
+        target: {
+          files: [new Blob([JSON.stringify(invalidBackup)], { type: 'application/json' })],
+          value: 'invalid.json'
+        }
+      };
+
+      Financas.importBackup(mockEvent);
+      await new Promise((r) => setTimeout(r, 50));
+
+      // A importação inválida foi rejeitada por inteiro sem truncar nem sobrescrever os dados atuais
+      expect(Financas.AppState.categories).toHaveLength(1);
+      expect(Financas.AppState.categories[0].name).toBe('Categoria Original Preservada');
+      expect(Financas.AppState.transactions).toEqual([]);
+    });
+
+    it('11.9 Regressão HTTP 400 & diagnóstico seguro: gravações consecutivas HTTP 200 sem print=silent e sanitização de tokens em erros', async () => {
+      let remoteDbState = null;
+      let currentServerEtag = 'null_etag';
+      const putRequests = [];
+
+      global.fetch = async (url, opts = {}) => {
+        const strUrl = String(url);
+        const method = opts.method || 'GET';
+        const hdrs = opts.headers || {};
+
+        if (strUrl.includes('/lastUpdated.json')) {
+          const tsVal = remoteDbState ? remoteDbState.lastUpdated : null;
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => tsVal };
+        }
+
+        if (method === 'GET') {
+          const responseHeaders = hdrs['X-Firebase-ETag'] === 'true'
+            ? makeHeaders({ ETag: currentServerEtag })
+            : makeHeaders();
+          return { ok: true, status: 200, headers: responseHeaders, json: async () => remoteDbState };
+        }
+
+        if (method === 'PUT') {
+          putRequests.push({ url: strUrl, headers: { ...hdrs } });
+          if (hdrs['if-match'] && strUrl.includes('print=silent')) {
+            return {
+              ok: false,
+              status: 400,
+              headers: makeHeaders(),
+              json: async () => ({
+                error: "Mixing 'shallow', querying parameters or 'print=silent' and if-match or if-none-match requests is not supported"
+              })
+            };
+          }
+          if (hdrs['if-match'] !== currentServerEtag) {
+            return {
+              ok: false,
+              status: 412,
+              headers: makeHeaders({ ETag: currentServerEtag }),
+              json: async () => remoteDbState
+            };
+          }
+          remoteDbState = JSON.parse(opts.body);
+          currentServerEtag = 'etag_srv_' + String(remoteDbState.lastUpdated);
+          // O PUT sem X-Firebase-ETag retorna HTTP 200 com o corpo salvo e sem cabeçalho ETag
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => remoteDbState };
+        }
+
+        throw new Error('Método inesperado');
+      };
+
+      const authMock = createRtdbMockAuth('uid_regressao_400');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 1ª gravação (banco vazio -> null_etag)
+      Financas.AppState.categories = [{ id: 'c_r1', name: 'Moradia Fictícia', type: 'Conta Fixa' }];
+      saveCategories(Financas.AppState.categories, true);
+      Financas.touchLastUpdated(1760000001000);
+      const res1 = await executeAutoCloudSync();
+      expect(res1.status).toBe('synced');
+
+      // 2ª gravação consecutiva na mesma sessão (deve buscar ETag atualizado via GET e gravar via PUT condicional sem print=silent)
+      Financas.AppState.categories.push({ id: 'c_r2', name: 'Transporte Fictício', type: 'Variável Prevista' });
+      saveCategories(Financas.AppState.categories, true);
+      Financas.touchLastUpdated(res1.lastUpdated + 500);
+      const res2 = await executeAutoCloudSync();
+      expect(res2.status).toBe('synced');
+      expect(putRequests).toHaveLength(2);
+      expect(putRequests[0].url.includes('print=silent')).toBe(false);
+      expect(putRequests[1].url.includes('print=silent')).toBe(false);
+      expect(putRequests[0].headers['X-Firebase-ETag']).toBe(undefined);
+      expect(putRequests[1].headers['X-Firebase-ETag']).toBe(undefined);
+      expect(putRequests[1].headers['if-match'].startsWith('etag_srv_')).toBe(true);
+
+      // Simula erro HTTP 400 do Firebase contendo tokens/chaves acidentais no corpo para validar captura e sanitização
+      const fakeJwt = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1aWQiOiJ0ZXN0ZSJ9.assinaturaSecreta123';
+      const fakeApiKey = 'AIzaSyFakeSecretKeyForSanitizationTest999';
+      global.fetch = async (url, opts = {}) => {
+        if ((opts.method || 'GET') === 'GET') {
+          return { ok: true, status: 200, headers: makeHeaders({ ETag: currentServerEtag }), json: async () => remoteDbState };
+        }
+        return {
+          ok: false,
+          status: 400,
+          headers: makeHeaders(),
+          json: async () => ({
+            error: `Invalid request at https://example.firebaseio.com/x.json?auth=${fakeJwt} key=${fakeApiKey} token=tok_secreto_99`
+          })
+        };
+      };
+
+      Financas.AppState.categories.push({ id: 'c_r3', name: 'Lazer Fictício', type: 'Variável Prevista' });
+      saveCategories(Financas.AppState.categories, true);
+      Financas.touchLastUpdated(res2.lastUpdated + 1000);
+
+      const errRes = await executeAutoCloudSync();
+      expect(errRes.status).toBe('error');
+      expect(errRes.code).toBe(400);
+      expect(Boolean(errRes.detail && errRes.detail.includes('Invalid request'))).toBe(true);
+
+      const snap = getAuthStateSnapshot();
+      expect(snap.feedbackMessage.includes('HTTP 400')).toBe(true);
+      expect(snap.feedbackMessage.includes('Invalid request')).toBe(true);
+      // Garante que NENHUM token, JWT ou chave apareceu no diagnóstico ou feedback
+      expect(snap.feedbackMessage.includes(fakeJwt)).toBe(false);
+      expect(snap.feedbackMessage.includes('assinaturaSecreta123')).toBe(false);
+      expect(snap.feedbackMessage.includes(fakeApiKey)).toBe(false);
+      expect(snap.feedbackMessage.includes('tok_secreto_99')).toBe(false);
+      expect(errRes.detail.includes(fakeJwt)).toBe(false);
+      expect(errRes.detail.includes(fakeApiKey)).toBe(false);
+      expect(errRes.detail.includes('tok_secreto_99')).toBe(false);
+      // Dados locais permanecem intactos
+      expect(Financas.AppState.categories).toHaveLength(3);
+    });
+
+    it('11.10 Exclusão intencional do último registro (online, offline + reload e conflito 412): sincroniza vazio sem ressuscitar dados', async () => {
+      let remoteDbState = null;
+      let currentServerEtag = 'null_etag';
+      let isNetworkOnline = true;
+      let forceNextPut412 = false;
+
+      global.fetch = async (url, opts = {}) => {
+        if (!isNetworkOnline) {
+          throw new Error('Failed to fetch');
+        }
+        const strUrl = String(url);
+        const method = opts.method || 'GET';
+        const hdrs = opts.headers || {};
+
+        if (strUrl.includes('/lastUpdated.json')) {
+          const tsVal = remoteDbState ? remoteDbState.lastUpdated : null;
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => tsVal };
+        }
+        if (method === 'GET') {
+          const respHeaders = hdrs['X-Firebase-ETag'] === 'true'
+            ? makeHeaders({ ETag: currentServerEtag })
+            : makeHeaders();
+          return { ok: true, status: 200, headers: respHeaders, json: async () => remoteDbState };
+        }
+        if (method === 'PUT') {
+          if (forceNextPut412) {
+            forceNextPut412 = false;
+            return {
+              ok: false,
+              status: 412,
+              headers: makeHeaders({ ETag: 'etag_concorrente_412' }),
+              json: async () => remoteDbState
+            };
+          }
+          if (hdrs['if-match'] !== currentServerEtag) {
+            return {
+              ok: false,
+              status: 412,
+              headers: makeHeaders({ ETag: currentServerEtag }),
+              json: async () => remoteDbState
+            };
+          }
+          const incoming = JSON.parse(opts.body);
+          // Simula comportamento real do RTDB: remove arrays vazios e preserva lastUpdated
+          remoteDbState = { lastUpdated: incoming.lastUpdated };
+          if (Array.isArray(incoming.categorias) && incoming.categorias.length > 0) remoteDbState.categorias = incoming.categorias;
+          if (Array.isArray(incoming.lancamentos) && incoming.lancamentos.length > 0) remoteDbState.lancamentos = incoming.lancamentos;
+          if (Array.isArray(incoming.tags) && incoming.tags.length > 0) remoteDbState.tags = incoming.tags;
+          currentServerEtag = 'etag_' + String(remoteDbState.lastUpdated);
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => remoteDbState };
+        }
+        throw new Error('Método inesperado');
+      };
+
+      const authMock = createRtdbMockAuth('uid_exclusao_intencional');
+      setFirebaseSdkLoader(authMock.loader);
+      await initFirebaseAuth();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 1. Popula e sincroniza 1 categoria + 1 lançamento
+      Financas.AppState.categories = [{ id: 'c_last_1', name: 'Única Categoria', type: 'Conta Fixa' }];
+      Financas.AppState.transactions = [{
+        id: 't_last_1', groupId: null, linkedId: null, categoryId: 'c_last_1',
+        categoryName: 'Única Categoria', categoryType: 'Conta Fixa', year: 2027, monthIndex: 0,
+        description: 'Conta Única', installment: '-', value: 200, isPaid: false, isRevenue: false, tag: ''
+      }];
+      saveCategories(Financas.AppState.categories, true);
+      saveTransactions(Financas.AppState.transactions, true);
+      Financas.touchLastUpdated(1790000001000);
+      const firstSync = await executeAutoCloudSync();
+      expect(firstSync.status).toBe('synced');
+      expect(Array.isArray(remoteDbState.categorias)).toBe(true);
+
+      // 2. Exclui intencionalmente a última categoria online -> testa proteção 412 primeiro e depois sincroniza
+      global.confirm = () => true;
+      Financas.deleteCategory('c_last_1');
+      Financas.debouncedAutoCloudSync.cancel();
+      expect(Financas.AppState.categories).toHaveLength(0);
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(true);
+
+      forceNextPut412 = true;
+      const conflict412 = await executeAutoCloudSync();
+      expect(conflict412.status).toBe('conflict_412');
+      // Permanece pendente após 412 sem perder a intenção local e sem sobrescrever silenciosamente
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(true);
+
+      const syncEmptyOnline = await executeAutoCloudSync();
+      expect(syncEmptyOnline.status).toBe('synced');
+      expect(Boolean(syncEmptyOnline.loggedOut)).toBe(false);
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(false);
+      expect(getActiveScopeUid()).toBe('uid_exclusao_intencional');
+      expect(getAuthStateSnapshot().status).toBe('authenticated');
+      expect(remoteDbState.categorias).toBe(undefined);
+
+      // Recarregar a página (checkAndSyncCloudOnStartup) NÃO ressuscita dados
+      const startupAfterOnlineDelete = await checkAndSyncCloudOnStartup({ force: true });
+      expect(startupAfterOnlineDelete.status).toBe('up_to_date');
+      expect(Financas.AppState.categories).toHaveLength(0);
+
+      // 3. Cenário Offline + Reload: cria nova tag/categoria, sincroniza, fica offline, exclui tudo e recarrega!
+      Financas.addCategory('Categoria Pós-Limpeza', 'Receita');
+      Financas.debouncedAutoCloudSync.cancel();
+      expect(Financas.loadEmptyIntent()).toBe(null); // Ao criar novo item, marcador antigo é limpo
+      const reSync = await executeAutoCloudSync();
+      expect(reSync.status).toBe('synced');
+      expect(remoteDbState.categorias).toHaveLength(1);
+
+      // Cai a conexão e usuária exclui a última categoria offline
+      isNetworkOnline = false;
+      const catToDeleteId = Financas.AppState.categories[0].id;
+      Financas.deleteCategory(catToDeleteId);
+      Financas.debouncedAutoCloudSync.cancel();
+      const offlineAttempt = await executeAutoCloudSync();
+      expect(offlineAttempt.status).toBe('offline');
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(true);
+
+      // Reconecta e simula recarregamento da página (startup check vê intenção pendente e agenda envio, sem ressuscitar!)
+      isNetworkOnline = true;
+      const startupAfterOfflineReload = await checkAndSyncCloudOnStartup({ force: true });
+      expect(startupAfterOfflineReload.status).toBe('sync_to_cloud_triggered');
+      expect(Financas.AppState.categories).toHaveLength(0);
+
+      Financas.debouncedAutoCloudSync.cancel();
+      const postReconnectFlush = await executeAutoCloudSync();
+      expect(postReconnectFlush.status).toBe('synced');
+      expect(Boolean(postReconnectFlush.loggedOut)).toBe(false);
+      expect(getActiveScopeUid()).toBe('uid_exclusao_intencional');
+      expect(Financas.hasPendingIntentionalEmpty()).toBe(false);
+      expect(remoteDbState.categorias).toBe(undefined);
+    });
+
+    it('11.11 Zona de Perigo autenticada: encerra sessão após sucesso na nuvem, preserva sessão em offline/412 e conclui logout ao reconectar', async () => {
+      const originalPrompt = global.prompt;
+      let isNetworkOnline = true;
+      let forcePut412 = false;
+      const cloudByUid = {
+        uid_danger_A: {
+          lastUpdated: 1791000001000,
+          categorias: [{ id: 'cA', name: 'Dados Conta A', type: 'Receita' }]
+        },
+        uid_danger_B: {
+          lastUpdated: 1791000002000,
+          categorias: [{ id: 'cB', name: 'Dados Protegidos Conta B', type: 'Conta Fixa' }]
+        }
+      };
+
+      global.fetch = async (url, opts = {}) => {
+        if (!isNetworkOnline) {
+          throw new Error('Failed to fetch');
+        }
+        const strUrl = String(url);
+        const method = opts.method || 'GET';
+        const m = strUrl.match(/\/users\/([^/]+)\/financas/);
+        const targetUid = m ? decodeURIComponent(m[1]) : '';
+        const current = cloudByUid[targetUid] || null;
+
+        if (strUrl.includes('/lastUpdated.json')) {
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => (current ? current.lastUpdated : null) };
+        }
+        if (method === 'GET') {
+          return { ok: true, status: 200, headers: makeHeaders({ ETag: 'etag_' + targetUid }), json: async () => current };
+        }
+        if (method === 'PUT') {
+          if (forcePut412) {
+            forcePut412 = false;
+            return { ok: false, status: 412, headers: makeHeaders({ ETag: 'etag_conflito_dz' }), json: async () => current };
+          }
+          const incoming = JSON.parse(opts.body);
+          const next = { lastUpdated: incoming.lastUpdated };
+          if (Array.isArray(incoming.categorias) && incoming.categorias.length > 0) next.categorias = incoming.categorias;
+          if (Array.isArray(incoming.lancamentos) && incoming.lancamentos.length > 0) next.lancamentos = incoming.lancamentos;
+          if (Array.isArray(incoming.tags) && incoming.tags.length > 0) next.tags = incoming.tags;
+          cloudByUid[targetUid] = next;
+          return { ok: true, status: 200, headers: makeHeaders(), json: async () => next };
+        }
+        throw new Error('Método inesperado');
+      };
+
+      try {
+        // Preserva dados no modo local sem login e na Conta B local
+        setStorageScope(null);
+        saveCategories([{ id: 'c_local', name: 'Modo Sem Login Intacto', type: 'Conta Fixa' }], true);
+        setStorageScope('uid_danger_B');
+        saveCategories([{ id: 'cB', name: 'Dados Protegidos Conta B', type: 'Conta Fixa' }], true);
+        setStorageScope(null);
+
+        const authMock = createRtdbMockAuth('uid_danger_A');
+        setFirebaseSdkLoader(authMock.loader);
+        await initFirebaseAuth();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(Financas.AppState.categories).toHaveLength(1);
+        expect(Financas.AppState.categories[0].name).toBe('Dados Conta A');
+
+        // 1. Cenário Online: Zona de Perigo apaga local + nuvem e encerra sessão automaticamente para o Modo Local
+        let promptSeen = '';
+        global.prompt = (msg) => { promptSeen = String(msg); return 'APAGAR'; };
+        const clearRes = await clearAllLocalData({ skipReload: true });
+
+        expect(promptSeen.includes('nuvem (Firebase)')).toBe(true);
+        expect(promptSeen.includes('sessão Google')).toBe(true);
+        expect(clearRes.status).toBe('cleared_authenticated');
+        expect(clearRes.cloudStatus).toBe('synced');
+        expect(clearRes.loggedOut).toBe(true);
+        expect(cloudByUid.uid_danger_A.categorias).toBe(undefined);
+        // Retornou automaticamente ao Modo Local com os dados locais preservados!
+        expect(getActiveScopeUid()).toBe(null);
+        expect(getAuthStateSnapshot().status).toBe('unauthenticated');
+        expect(Financas.AppState.categories).toHaveLength(1);
+        expect(Financas.AppState.categories[0].name).toBe('Modo Sem Login Intacto');
+
+        // 2. Cenário Conflito (412) e Offline + Reload: preserva sessão e exclusão pendente até confirmar na nuvem
+        authMock.switchUser('uid_danger_A');
+        await new Promise((r) => setTimeout(r, 20));
+        // Simula dados novos na Conta A (timestamp monotônico acima do wipeTs anterior)
+        Financas.AppState.categories = [{ id: 'cA_2', name: 'Dado Novo A', type: 'Receita' }];
+        saveCategories(Financas.AppState.categories, true);
+        Financas.touchLastUpdated(Date.now() + 5000);
+        const resSetup2 = await executeAutoCloudSync();
+        expect(resSetup2.status).toBe('synced');
+
+        // Conflito 412 durante Zona de Perigo: não faz logout!
+        forcePut412 = true;
+        const conflictClear = await clearAllLocalData({ skipReload: true });
+        expect(conflictClear.cloudStatus).toBe('conflict_412');
+        expect(conflictClear.loggedOut).toBe(false);
+        expect(getActiveScopeUid()).toBe('uid_danger_A');
+        expect(getAuthStateSnapshot().status).toBe('authenticated');
+        expect(Financas.hasPendingIntentionalEmpty()).toBe(true);
+
+        // Offline: também preserva sessão e exclusão pendente
+        isNetworkOnline = false;
+        const offlineClear = await clearAllLocalData({ skipReload: true });
+        expect(offlineClear.cloudStatus).toBe('offline');
+        expect(offlineClear.loggedOut).toBe(false);
+        expect(getActiveScopeUid()).toBe('uid_danger_A');
+        expect(Financas.hasPendingIntentionalEmpty()).toBe(true);
+
+        // Reconecta após reload (startup check agenda envio da exclusão pendente e, ao sincronizar, conclui logout!)
+        isNetworkOnline = true;
+        const startupPending = await checkAndSyncCloudOnStartup({ force: true });
+        expect(startupPending.status).toBe('sync_to_cloud_triggered');
+        expect(getActiveScopeUid()).toBe('uid_danger_A');
+
+        Financas.debouncedAutoCloudSync.cancel();
+        const reconnectFlush = await executeAutoCloudSync();
+        expect(reconnectFlush.status).toBe('synced');
+        expect(reconnectFlush.loggedOut).toBe(true);
+        expect(cloudByUid.uid_danger_A.categorias).toBe(undefined);
+        expect(getActiveScopeUid()).toBe(null);
+        expect(getAuthStateSnapshot().status).toBe('unauthenticated');
+
+        // Isolamento total: Conta B (local e nuvem) e Modo Sem Login permanecem 100% intactos!
+        expect(cloudByUid.uid_danger_B.categorias).toHaveLength(1);
+        expect(cloudByUid.uid_danger_B.categorias[0].name).toBe('Dados Protegidos Conta B');
+        expect(JSON.parse(localStorage.getItem(getScopedStorageKey('CATEGORIES', 'uid_danger_B')))[0].name).toBe('Dados Protegidos Conta B');
+        expect(JSON.parse(localStorage.getItem(getScopedStorageKey('CATEGORIES', null)))[0].name).toBe('Modo Sem Login Intacto');
+      } finally {
+        global.prompt = originalPrompt;
       }
     });
   });

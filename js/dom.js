@@ -74,6 +74,7 @@ export const DOM = {
   get cloudAuthAvatar() { return get('cloudAuthAvatar'); },
   get cloudAuthFeedback() { return get('cloudAuthFeedback'); },
   get cloudStageNotice() { return get('cloudStageNotice'); },
+  get cloudStageNoticeText() { return get('cloudStageNoticeText'); },
   get cloudBadgeText() { return get('cloudBadgeText'); },
   get btnSyncToCloud() { return get('btnSyncToCloud'); },
   get btnSyncFromCloud() { return get('btnSyncFromCloud'); },

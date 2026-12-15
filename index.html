@@ -307,7 +307,7 @@
             </div>
           </div>
 
-          <!-- Autenticação Google & Nuvem (Firebase - Etapa 1) -->
+          <!-- Autenticação Google & Sincronização na Nuvem (Firebase) -->
           <div class="card backup-card cloud-sync-card">
             <div class="card-header card-header-flex">
               <div>
@@ -340,7 +340,7 @@
                   <line x1="12" y1="16" x2="12" y2="12"></line>
                   <line x1="12" y1="8" x2="12.01" y2="8"></line>
                 </svg>
-                <span><strong>Etapa 1 (Autenticação e Isolamento Local):</strong> a sincronização remota com o Firebase Realtime Database ainda não está disponível nesta etapa.</span>
+                <span id="cloudStageNoticeText">Sincronização opcional: entre com sua conta Google para sincronizar seus dados na nuvem. Sem login, tudo funciona localmente.</span>
               </div>
 
               <div class="cloud-auth-feedback" id="cloudAuthFeedback" style="display: none;" role="status" aria-live="polite"></div>
@@ -361,6 +361,24 @@
                     <line x1="15" y1="12" x2="3" y2="12"></line>
                   </svg>
                   <span>Entrar com Google</span>
+                </button>
+
+                <button type="button" class="btn btn-primary" id="btnSyncToCloud" style="display: none;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="16 16 12 12 8 16"></polyline>
+                    <line x1="12" y1="12" x2="12" y2="21"></line>
+                    <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"></path>
+                  </svg>
+                  <span>Enviar para a Nuvem</span>
+                </button>
+
+                <button type="button" class="btn btn-secondary" id="btnSyncFromCloud" style="display: none;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="8 17 12 21 16 17"></polyline>
+                    <line x1="12" y1="12" x2="12" y2="21"></line>
+                    <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"></path>
+                  </svg>
+                  <span>Restaurar da Nuvem</span>
                 </button>
 
                 <button type="button" class="btn btn-secondary" id="btnGoogleLogout" style="display: none;">
@@ -401,7 +419,7 @@
                 </svg>
                 <span>Apagar Todos os Dados</span>
               </button>
-              <p class="danger-hint">Atenção: Esta ação apagará todas as categorias, lançamentos e classificações locais apenas do perfil ativo neste navegador (modo sem login ou conta Google conectada), preservando outros perfis.</p>
+              <p class="danger-hint">Atenção: No modo sem login, esta ação apaga apenas os dados locais deste navegador. Quando conectado com uma conta Google, apaga mediante confirmação explícita todos os dados da conta ativa neste navegador e na nuvem (Firebase) e encerra a sessão neste aplicativo ao concluir, preservando outras contas.</p>
             </div>
           </div>
         </section>
