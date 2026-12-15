@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Política de Privacidade - Finanças Pro</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    .privacy-shell {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 32px 20px 56px;
+    }
+    .privacy-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+    .privacy-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .privacy-section + .privacy-section {
+      margin-top: 22px;
+      padding-top: 20px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .privacy-section h2 {
+      font-size: 1.05rem;
+      font-weight: 600;
+      margin: 0 0 8px;
+      color: var(--text-primary, #f8fafc);
+    }
+    .privacy-section p,
+    .privacy-section li {
+      font-size: 0.94rem;
+      line-height: 1.65;
+      color: var(--text-secondary, #cbd5e1);
+    }
+    .privacy-section ul {
+      margin: 8px 0 0 20px;
+      padding: 0;
+    }
+    .privacy-section li + li {
+      margin-top: 6px;
+    }
+    .privacy-meta {
+      font-size: 0.85rem;
+      color: var(--text-muted, #94a3b8);
+      margin-top: 6px;
+    }
+    .privacy-link {
+      color: #60a5fa;
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <main class="privacy-shell">
+    <div class="privacy-topbar">
+      <div class="privacy-brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-title">Finanças Pro</span>
+          <p class="privacy-meta">Política de Privacidade · Última atualização: 15 de dezembro de 2026</p>
+        </div>
+      </div>
+
+      <a href="index.html" class="btn btn-secondary">Voltar ao Aplicativo</a>
+    </div>
+
+    <article class="card">
+      <div class="card-header">
+        <div>
+          <h1 class="card-title">Política de Privacidade</h1>
+          <p class="card-subtitle">Descrição transparente de como o Finanças Pro trata dados locais, autenticação Google e sincronização na nuvem.</p>
+        </div>
+      </div>
+
+      <section class="privacy-section">
+        <h2>1. Utilização Opcional do Login Google</h2>
+        <p>O login com conta Google é totalmente opcional. Você pode utilizar todas as funcionalidades financeiras do Finanças Pro no <strong>Modo Local</strong> (sem login), inclusive abrindo o aplicativo diretamente pelo navegador, sem necessidade de cadastro ou envio de dados para a nuvem.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>2. Informações Recebidas na Autenticação Google</h2>
+        <p>Quando você opta por entrar com sua conta Google por meio do <strong>Firebase Authentication</strong>, o aplicativo recebe apenas os dados básicos de sessão fornecidos pelo provedor Google:</p>
+        <ul>
+          <li>Identificador único da conta no Firebase (<code>UID</code>);</li>
+          <li>Nome de exibição;</li>
+          <li>Endereço de e-mail;</li>
+          <li>URL da foto de perfil (quando disponível).</li>
+        </ul>
+        <p>O Finanças Pro não solicita nem armazena sua senha Google e não solicita permissões para acessar Gmail, Google Drive, Contatos ou outros serviços da sua conta.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>3. Armazenamento Local no Navegador</h2>
+        <p>No Modo Local (sem login), categorias, lançamentos, classificações (tags) e o horário da última modificação são armazenados exclusivamente no <code>localStorage</code> (com cópia de segurança em <code>sessionStorage</code>) do seu próprio navegador.</p>
+        <p>Quando você utiliza o login Google, os dados em cache da sua conta ficam armazenados localmente em chaves separadas e identificadas pelo seu <code>UID</code>, mantendo os dados do Modo Local e de outras contas separados no mesmo navegador.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>4. Armazenamento no Firebase Realtime Database</h2>
+        <p>Somente quando você está autenticado com Google, seus dados financeiros (<code>lastUpdated</code>, <code>categorias</code>, <code>lancamentos</code> e <code>tags</code>) são sincronizados com o <strong>Firebase Realtime Database</strong> no caminho exclusivo <code>/users/{uid}/financas</code>, utilizando tokens de sessão do Firebase Authentication e controle de versão por <code>ETag</code> / <code>If-Match</code> para evitar sobrescritas concorrentes.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>5. Finalidade da Coleta e Utilização dos Dados</h2>
+        <p>As informações de autenticação e os dados financeiros inseridos por você são utilizados exclusivamente para:</p>
+        <ul>
+          <li>Exibir e calcular seu planejamento financeiro no aplicativo;</li>
+          <li>Identificar sua sessão e separar seus dados dos dados de outros usuários;</li>
+          <li>Sincronizar suas informações entre dispositivos ou navegadores quando você optar pelo login Google.</li>
+        </ul>
+        <p>Os dados não são vendidos, compartilhados com terceiros para publicidade nem utilizados para perfilamento comercial.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>6. Isolamento por Usuário e Acesso Administrativo</h2>
+        <p>As regras de segurança do Firebase Realtime Database permitem leitura e gravação em <code>/users/{uid}/financas</code> apenas para o usuário autenticado cujo <code>auth.uid</code> corresponda ao respectivo <code>{uid}</code>, bloqueando o acesso anônimo e o acesso entre usuários distintos pela aplicação.</p>
+        <p><strong>Transparência sobre acesso administrativo:</strong> como o banco de dados não utiliza criptografia de ponta a ponta com chave exclusiva do usuário, o responsável pela administração do projeto no Console do Firebase possui acesso técnico administrativo aos registros armazenados no banco de dados.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>7. Exportação e Restauração de Backups</h2>
+        <p>Você pode exportar a qualquer momento um arquivo JSON contendo suas categorias, lançamentos e classificações pela opção <strong>Baixar Backup (JSON)</strong> em Configurações, bem como restaurá-lo pela opção <strong>Restaurar Backup (JSON)</strong>. Os arquivos exportados ficam sob sua guarda e responsabilidade.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>8. Exclusão de Dados (Zona de Perigo) e Retenção</h2>
+        <p>Os dados permanecem armazenados localmente no navegador e, se você usar o login Google, no Firebase Realtime Database enquanto você mantiver sua conta ativa no aplicativo.</p>
+        <ul>
+          <li><strong>No Modo Local:</strong> a opção <strong>Apagar Todos os Dados</strong> na Zona de Perigo (mediante digitação de <code>APAGAR</code>) remove os registros armazenados localmente no perfil ativo.</li>
+          <li><strong>Quando conectado com Google:</strong> a opção <strong>Apagar Todos os Dados</strong> (mediante digitação de <code>APAGAR</code>) remove as categorias, lançamentos e classificações localmente e no Firebase Realtime Database e encerra sua sessão no Finanças Pro ao concluir a sincronização (mantendo apenas o registro mínimo de <code>lastUpdated</code> no nó remoto para evitar restauração indevida em outros aparelhos).</li>
+        </ul>
+        <p><strong>Importante:</strong> apagar todos os dados pela Zona de Perigo <u>não equivale</u> à exclusão do cadastro de autenticação (conta de usuário) no Firebase Authentication. O registro de autenticação (UID, e-mail e dados básicos do perfil) permanece até que a exclusão da conta seja solicitada ao responsável pelo projeto pelo canal de contato abaixo.</p>
+      </section>
+
+      <section class="privacy-section">
+        <h2>9. Serviços de Terceiros Utilizados</h2>
+        <p>Para disponibilizar a versão web e a sincronização opcional, o projeto utiliza os seguintes serviços de infraestrutura:</p>
+        <ul>
+          <li><strong>GitHub Pages:</strong> hospedagem estática da interface web (<code>https://dands-salaun.github.io/Contas/</code>);</li>
+          <li><strong>Google Firebase (Authentication e Realtime Database):</strong> autenticação com conta Google e armazenamento remoto opcional dos dados sincronizados.</li>
+        </ul>
+      </section>
+
+      <section class="privacy-section">
+        <h2>10. Contato para Questões de Privacidade</h2>
+        <p>Em caso de dúvidas, solicitações de esclarecimento ou pedidos relacionados à privacidade dos dados no Finanças Pro, utilize o canal público de contato do projeto no repositório oficial: <a class="privacy-link" href="https://github.com/dands-salaun/Contas/issues" target="_blank" rel="noopener noreferrer">github.com/dands-salaun/Contas/issues</a>.</p>
+        <p><strong>Aviso:</strong> o GitHub Issues é público. <strong>Não compartilhe informações pessoais ou financeiras</strong> (como dados de lançamentos, backups JSON, e-mail, tokens ou capturas de tela com dados reais) em issues ou comentários. Descreva a solicitação de forma genérica; se necessário, o responsável indicará como prosseguir sem expor seus dados.</p>
+      </section>
+    </article>
+  </main>
+</body>
+</html>
