@@ -384,6 +384,7 @@ window.Financas = {
   toggleTransactionPaid,
   deleteTransaction,
   handleTransactionSubmit,
+  updateTransRepasseVisibility,
   updateMonthTotal,
   isParcelada,
   renderCategoryTable,

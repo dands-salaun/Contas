@@ -5172,9 +5172,9 @@ function updateCategory(id, newName, newType) {
       }
     }
 
-    // Se essa categoria for um Cartão de Crédito que tinha lançamentos de Repasse espelhados
+    // Se essa categoria for uma despesa (cartão, conta fixa etc.) que tinha lançamentos de Repasse espelhados
     // atualiza a anotação na descrição da receita do repasse: "Descrição ( Antigo )" -> "Descrição ( Novo )"
-    if (normOldType === 'Cartão de Crédito' && t.linkedId && t.description) {
+    if (normOldType !== 'Receita' && normOldType !== 'Repasse' && t.linkedId && t.description) {
       const oldSuffix = `( ${oldName} )`;
       const newSuffix = `( ${cleanNewName} )`;
       if (t.description.endsWith(oldSuffix)) {
@@ -5254,7 +5254,7 @@ function deleteCategory(id) {
 
   let confirmMsg = `Deseja realmente excluir a categoria "${cat.name}" e seus lançamentos?`;
   if (isDeletingRepasse && otherLinkedCount > 0) {
-    confirmMsg += `\n\nOBSERVAÇÃO: Existem ${otherLinkedCount} despesa(s) no Cartão de Crédito vinculada(s) que serão mantidas e desvinculadas automaticamente.`;
+    confirmMsg += `\n\nOBSERVAÇÃO: Existem ${otherLinkedCount} despesa(s) vinculada(s) que serão mantidas e desvinculadas automaticamente.`;
   } else if (otherLinkedCount > 0) {
     confirmMsg += `\n\nATENÇÃO: Existem ${otherLinkedCount} lançamento(s) vinculado(s) em outras categorias (ex: Cartão de Crédito ou Repasse) que também serão excluídos.`;
   }
@@ -5701,7 +5701,7 @@ function setupCategoryDetailView(category) {
 function updateTransRepasseVisibility(category) {
   if (!DOM.transRepasseGroup || !DOM.transRepasseSelect) return;
 
-  const isCreditCard = category && normalizeCategoryType(category.type) === 'Cartão de Crédito';
+  const isCreditCard = category && normalizeCategoryType(category.type) !== 'Receita' && normalizeCategoryType(category.type) !== 'Repasse'; // despesa (qualquer tipo)
   const showRepasse = Boolean(isCreditCard && !AppState.editingTransactionId);
 
   if (DOM.transactionForm) {
@@ -6202,7 +6202,7 @@ function handleTransactionSubmit(e) {
   }
 
   try {
-    const isCreditCard = typeNorm === 'Cartão de Crédito';
+    const isCreditCard = typeNorm !== 'Receita' && typeNorm !== 'Repasse'; // despesa (qualquer tipo)
     const repasseTargetId = (isCreditCard && DOM.transRepasseSelect) ? DOM.transRepasseSelect.value : '';
     const repasseCategory = repasseTargetId ? AppState.categories.find(c => c.id === repasseTargetId) : null;
 
@@ -6237,7 +6237,7 @@ function handleTransactionSubmit(e) {
 
     if (repasseCategory) {
       const countMsg = generatedExpense.length > 1 ? `${generatedExpense.length} parcelas` : '1 lançamento';
-      showToast(`Despesa vinculada criada no cartão e entrada registrada em "${repasseCategory.name}" (${countMsg})!`);
+      showToast(`Despesa vinculada criada e entrada registrada em "${repasseCategory.name}" (${countMsg})!`);
     } else if (generatedExpense.length > 1) {
       showToast(`Lançamento projetado com sucesso para os ${generatedExpense.length} meses seguintes!`);
     } else {
@@ -6702,6 +6702,7 @@ window.Financas = {
   toggleTransactionPaid,
   deleteTransaction,
   handleTransactionSubmit,
+  updateTransRepasseVisibility,
   updateMonthTotal,
   isParcelada,
   renderCategoryTable,

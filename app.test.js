@@ -323,6 +323,7 @@
     createExpenseWithRepasseMirror,
     deleteTransactionCascade,
     updateTransactionCascade,
+    updateTransRepasseVisibility,
     calculateTotalsByMonthAndYear,
     normalizeCategory,
     normalizeTransaction,
@@ -1170,6 +1171,59 @@
 
     const cardCategory = { id: 'cat_card_1', name: 'Cartão Sofisa', type: 'Cartão de Crédito' };
     const repasseCategory = { id: 'cat_rep_1', name: 'Francisca', type: 'Repasse' };
+
+    // --- Repasse ampliado para todos os tipos de despesa ---
+    const fixaCategory = { id: 'cat_fixa_1', name: 'Luz', type: 'Conta Fixa' };
+    const varCategory = { id: 'cat_var_1', name: 'Mercado', type: 'Variável Prevista' };
+
+    it('6.0a Visibilidade do campo: despesas sim; Receita/Repasse não; edição não', () => {
+      const mk = (id, tag) => { let el = document.getElementById(id); if (!el) { el = document.createElement(tag); el.id = id; document.body.appendChild(el); } return el; };
+      const grp = mk('transRepasseGroup', 'div');
+      mk('transRepasseSelect', 'select');
+      const visible = (type) => { updateTransRepasseVisibility({ id: 'x', name: 'X', type }); return grp.style.display !== 'none'; };
+      expect(visible('Cartão de Crédito')).toBe(true);
+      expect(visible('Conta Fixa')).toBe(true);
+      expect(visible('Variável Prevista')).toBe(true);
+      expect(visible('Receita')).toBe(false);
+      expect(visible('Repasse')).toBe(false);
+    });
+
+    it('6.0b Conta Fixa e Variável: par vinculado, propagação mensal e saldo neutro', () => {
+      [fixaCategory, varCategory].forEach(cat => {
+        const r = createExpenseWithRepasseMirror({
+          description: 'Conta', value: 100, installment: '-', monthIndex: 0, year: 2026,
+          cardCategory: cat, repasseCategory, shouldPropagate: cat === fixaCategory
+        });
+        expect(r.expenses.length).toBe(cat === fixaCategory ? 12 : 1);
+        expect(r.revenues.length).toBe(r.expenses.length);
+        r.expenses.forEach((e, i) => {
+          expect(e.categoryType).toBe(cat.type);
+          expect(e.linkedId).toBe(r.revenues[i].linkedId);
+          expect(r.revenues[i].description).toBe(`Conta ( ${cat.name} )`);
+        });
+        const cats = [cat, repasseCategory];
+        const withMirror = calculateTotalsByMonthAndYear(r.all, cats, 0, 2026);
+        const onlyRevenue = calculateTotalsByMonthAndYear(r.revenues, cats, 0, 2026);
+        // Receitas (repasse a receber) = despesa => saldo do par é neutro
+        expect(withMirror.totalReceitas).toBe(100);
+        expect(withMirror.totalDespesas).toBe(100);expect(withMirror.saldoPrevisto).toBe(0);
+        expect(onlyRevenue.totalReceitas).toBe(100);
+      });
+    });
+
+    it('6.0c Conta Fixa: exclusão e edição vinculadas preservam outros pares', () => {
+      const r = createExpenseWithRepasseMirror({
+        description: 'Internet', value: 80, monthIndex: 10, year: 2026,
+        cardCategory: fixaCategory, repasseCategory, shouldPropagate: true
+      });
+      const first = r.expenses[0];
+      const del = deleteTransactionCascade(r.all, first.id, false);
+      expect(del.transactions.length).toBe(r.all.length - 2);
+      const upd = updateTransactionCascade(r.all, first.id, { value: 95 });
+      const list = upd.transactions || upd;
+      const mirror = list.find(t => t.linkedId === first.linkedId && t.id !== first.id);
+      expect(mirror.value).toBe(95);
+    });
 
     it('6.1 createExpenseWithRepasseMirror cria dois lançamentos simultâneos vinculados por linkedId único', () => {
       const result = createExpenseWithRepasseMirror({

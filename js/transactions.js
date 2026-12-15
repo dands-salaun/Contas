@@ -97,7 +97,7 @@ export function setupCategoryDetailView(category) {
 export function updateTransRepasseVisibility(category) {
   if (!DOM.transRepasseGroup || !DOM.transRepasseSelect) return;
 
-  const isCreditCard = category && normalizeCategoryType(category.type) === 'Cartão de Crédito';
+  const isCreditCard = category && normalizeCategoryType(category.type) !== 'Receita' && normalizeCategoryType(category.type) !== 'Repasse'; // despesa (qualquer tipo)
   const showRepasse = Boolean(isCreditCard && !AppState.editingTransactionId);
 
   if (DOM.transactionForm) {
@@ -598,7 +598,7 @@ export function handleTransactionSubmit(e) {
   }
 
   try {
-    const isCreditCard = typeNorm === 'Cartão de Crédito';
+    const isCreditCard = typeNorm !== 'Receita' && typeNorm !== 'Repasse'; // despesa (qualquer tipo)
     const repasseTargetId = (isCreditCard && DOM.transRepasseSelect) ? DOM.transRepasseSelect.value : '';
     const repasseCategory = repasseTargetId ? AppState.categories.find(c => c.id === repasseTargetId) : null;
 
@@ -633,7 +633,7 @@ export function handleTransactionSubmit(e) {
 
     if (repasseCategory) {
       const countMsg = generatedExpense.length > 1 ? `${generatedExpense.length} parcelas` : '1 lançamento';
-      showToast(`Despesa vinculada criada no cartão e entrada registrada em "${repasseCategory.name}" (${countMsg})!`);
+      showToast(`Despesa vinculada criada e entrada registrada em "${repasseCategory.name}" (${countMsg})!`);
     } else if (generatedExpense.length > 1) {
       showToast(`Lançamento projetado com sucesso para os ${generatedExpense.length} meses seguintes!`);
     } else {
